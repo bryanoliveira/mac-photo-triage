@@ -40,6 +40,9 @@ for bundle in "$RELEASE_DIR"/*.bundle; do
     [[ -d "$bundle" ]] && cp -R "$bundle" "$RESOURCES_DIR/"
 done
 
+# App icon (regenerate with: swift Assets/make-icon.swift)
+cp "Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+
 # Info.plist — required for macOS to treat this as a launchable app
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -54,6 +57,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
