@@ -3,7 +3,7 @@
 A native macOS and iPadOS app for fast, offline triage of DSLR photo folders. Browse a gallery, review images side-by-side against their closest match, and cull duplicates/near-duplicates — all backed by plain files on disk, with no cloud, database lock-in, or ML models.
 
 - **Gallery** — resizable thumbnail grid with filters, sort, keyboard culling and a detail sidebar
-- **Preview** — single-photo view that always shows whether the photo is kept or trashed; arrow keys keep as you go; true 100% zoom; crop, straightening, tone/colour adjustments (with a live histogram) and 90° rotation baked to disk. For RAW+JPEG pairs the edit is developed from the RAW file
+- **Preview** — single-photo view that always shows whether the photo is kept or trashed; arrow keys keep as you go; true 100% zoom; crop, straightening, tone/colour adjustments (with a live histogram) and 90° rotation baked to disk. For RAW+JPEG pairs you choose whether light and colour work on the camera JPEG or on the RAW's data
 - **Triage** — side-by-side comparison against the most similar image, with one-key keep/trash decisions; walks every photo, including ones you've already reviewed
 
 State (`.keep` / `.trash` / `.favorite` / `.reviewed`) is stored as zero-byte sentinel files next to each photo, so it's inspectable and portable without opening the app. See [REQUIREMENTS.md](REQUIREMENTS.md) for the full feature spec and [ARCHITECTURE.md](ARCHITECTURE.md) for how it's implemented.
@@ -66,7 +66,14 @@ Opens a single photo. A pill on the photo and the Keep · Undecided · Trash con
 
 Rotate 90° (⌘←/⌘→ — baked to the JPEG immediately) or press **Edit** (Return) to crop, straighten (±15°) and adjust Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Brightness, Temperature, Tint, Vibrance and Saturation while watching a live histogram. Exposure rolls highlights off instead of clipping, and Shadows/Highlights preserve colour. Clipping warnings (`W`) flash blown highlights/crushed shadows (on the adjusted image while editing); the guiding grid (`H`) overlays rule-of-thirds. All edits back up the original to `.photo-triage-originals/` on first touch; undo (⌘Z) steps back one edit at a time and **Restore Original** is always available.
 
-**RAW+JPEG pairs are edited from the RAW.** When a photo has a RAW partner, Edit opens the RAW (the sidebar shows *Editing from IMG_1234.CR3*), the sliders act on its sensor data, and **Apply** develops it and writes the result over the paired JPEG — so pulling Exposure down or opening Shadows uses detail the camera's 8-bit JPEG never had. The RAW file itself is never modified, the camera's own JPEG stays in `.photo-triage-originals/` (Restore Original brings it back), and because the RAW is developed by the system's RAW engine, the starting point in Edit can look a little different from the camera's JPEG rendering. If the RAW can't be read (unsupported camera, damaged file), Edit falls back to the JPEG. RAW-only photos (no JPEG) are still view-only.
+**RAW or JPEG: you choose.** The Edit sidebar is split in two groups:
+
+- **Crop** and **Straighten** (and the 90° rotate buttons) are plain geometry. They are applied straight to the camera's JPEG, so its rendering — the camera's colour, contrast, noise reduction — is kept exactly.
+- **Light** and **Color** have a **JPEG / RAW** switch when the photo has a RAW partner. *JPEG* (the default) adjusts the camera's JPEG. *RAW* develops the RAW file and applies the sliders to its sensor data — pulling Exposure down or opening Shadows then uses detail the 8-bit JPEG never had — and **Apply** writes the result over the paired JPEG. The picture switches to the system's RAW rendering when you pick RAW, so what you see is what is saved; the crop you already set is kept.
+
+The RAW file itself is never modified, the camera's own JPEG stays in `.photo-triage-originals/` (Restore Original brings it back), and re-entering Edit reopens the photo on the source you last used. If the RAW can't be read (unsupported camera, damaged file), only JPEG is offered.
+
+**RAW-only photos** (no JPEG) can be edited too: Edit develops the RAW, and Apply saves a JPEG with the same name next to it, turning the photo into a RAW+JPEG pair (undo removes it again). There is no camera JPEG behind such a file, so later edits always start from the RAW again and there is no Restore Original.
 
 ### Triage
 

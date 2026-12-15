@@ -44,8 +44,21 @@ struct CropMetadata: Codable {
     /// "raw" when the edit was developed from the RAW partner — the crop is then in the RAW's
     /// pixel space, which can differ slightly from the camera JPEG's. nil = edited from the JPEG.
     var source: String? = nil
+    /// true when the JPEG was developed from a RAW-only photo: no camera JPEG (and so no backup)
+    /// exists, and re-editing must develop the RAW again rather than stack onto this file.
+    var developedOnly: Bool? = nil
 
     var editedFromRAW: Bool { source == "raw" }
+}
+
+extension CropRect {
+    /// The same region of the picture expressed in another pixel space — used when Edit switches
+    /// between the JPEG and the RAW, whose dimensions can differ.
+    func scaled(from old: CGSize, to new: CGSize) -> CropRect {
+        guard old.width > 0, old.height > 0, old != new else { return self }
+        let sx = new.width / old.width, sy = new.height / old.height
+        return CropRect(x: x * sx, y: y * sy, width: width * sx, height: height * sy)
+    }
 }
 
 /// Represents a crop region
@@ -171,6 +184,10 @@ actor CropService {
     /// When `sourceURL` is a RAW file (the JPEG's partner), the pixels are developed from it by
     /// `RAWDeveloper` — the adjustments then act on sensor data rather than the camera's 8-bit
     /// JPEG — and the result replaces the JPEG at `url`. The RAW itself is never written to.
+    ///
+    /// For a RAW-only photo `url` does not exist yet: the edit creates it. Such a JPEG has no
+    /// camera original, so no backup is made for it (now or on later edits) and its sidecar is
+    /// marked `developedOnly`.
     /// - Parameters:
     ///   - url: Destination URL (always written here; original is backed up on first edit)
     ///   - cropRect: Crop region in image coordinates (display space after EXIF orientation)
@@ -187,22 +204,31 @@ actor CropService {
             throw CropError.rawNotSupported
         }
 
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: url.path)
+        let hadBackup = fm.fileExists(atPath: backupURL(for: url).path)
+        let fromRAW = sourceURL?.isRAW == true
+        // A JPEG developed from a RAW-only photo (being created now, or created by an earlier edit)
+        let developedOnly = fromRAW && !hadBackup
+            && (!existed || cropMetadata(for: url)?.developedOnly == true)
+        guard existed || developedOnly else { throw CropError.loadFailed }
+
         // Backup the current file at `url` (no-op if backup already exists)
-        let hadBackup = FileManager.default.fileExists(atPath: backupURL(for: url).path)
-        try backupOriginal(url: url)
+        if !developedOnly { try backupOriginal(url: url) }
         do {
             return try renderEdit(to: url, cropRect: cropRect, rotation: rotation,
-                                  adjustments: adjustments, sourceURL: sourceURL)
+                                  adjustments: adjustments, sourceURL: sourceURL, developedOnly: developedOnly)
         } catch {
-            // Nothing was written, so a backup made just for this attempt would only make an
-            // untouched photo look edited
-            if !hadBackup { try? FileManager.default.removeItem(at: backupURL(for: url)) }
+            // Nothing usable was written, so a backup (or a half-written new file) made just for
+            // this attempt would only make an untouched photo look edited
+            if !hadBackup { try? fm.removeItem(at: backupURL(for: url)) }
+            if !existed { try? fm.removeItem(at: url) }
             throw error
         }
     }
 
     private func renderEdit(to url: URL, cropRect: CropRect, rotation: Double,
-                            adjustments: ImageAdjustments, sourceURL: URL?) throws -> URL {
+                            adjustments: ImageAdjustments, sourceURL: URL?, developedOnly: Bool) throws -> URL {
 
         // Load from sourceURL when re-editing from original, otherwise from url.
         // CGImageSourceCreateImageAtIndex gives native pixel dimensions (no DPI scaling), but
@@ -215,7 +241,7 @@ actor CropService {
         if fromRAW {
             // Develop the RAW partner and tone it in one render; the output is already upright.
             // It is written in the camera JPEG's own colour space so the pair stays consistent.
-            let space = RAWDeveloper.outputColorSpace(matching: backupURL(for: url))
+            let space = RAWDeveloper.outputColorSpace(matching: developedOnly ? nil : backupURL(for: url))
             guard let developed = RAWDeveloper.render(url: loadURL, adjustments: adjustments,
                                                       colorSpace: space, cubeDimension: 64) else {
                 throw CropError.rawDevelopFailed
@@ -257,14 +283,20 @@ actor CropService {
 
         var note = editNote(cropRect: cropRect, rotation: rotation, adjustments: adjustments)
         if fromRAW { note = "developed from \(loadURL.lastPathComponent), " + note }
-        try writeJPEG(croppedCGImage, to: url, metadataFrom: backupURL(for: url), editNote: note)
+        // Camera metadata comes from the camera JPEG; a developed-only JPEG takes it from the RAW
+        try writeJPEG(croppedCGImage, to: url, metadataFrom: developedOnly ? loadURL : backupURL(for: url),
+                      editNote: note)
 
         let meta = CropMetadata(cropX: cropRect.x, cropY: cropRect.y,
                                 cropWidth: cropRect.width, cropHeight: cropRect.height,
                                 rotation: rotation, adjustments: adjustments,
-                                source: fromRAW ? "raw" : nil)
+                                source: fromRAW ? "raw" : nil,
+                                developedOnly: developedOnly ? true : nil)
         if let data = try? JSONEncoder().encode(meta) {
-            try? data.write(to: sidecarURL(for: url))
+            let sidecar = sidecarURL(for: url)
+            try? FileManager.default.createDirectory(at: sidecar.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? data.write(to: sidecar)
         }
 
         return url
@@ -366,7 +398,17 @@ actor CropService {
         if let metadataURL,
            let src = CGImageSourceCreateWithURL(metadataURL as CFURL, nil),
            let original = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
-            props = original
+            if metadataURL.isRAW {
+                // From a RAW, carry only the standard metadata groups — not its sensor-format
+                // keys (bit depth, colour model, maker/DNG dictionaries), which describe the RAW
+                for key in [kCGImagePropertyExifDictionary, kCGImagePropertyTIFFDictionary,
+                            kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary,
+                            kCGImagePropertyExifAuxDictionary] {
+                    if let group = original[key] { props[key] = group }
+                }
+            } else {
+                props = original
+            }
         }
 
         // Encode quality and orientation. Pixels are already display-upright + cropped, so the
@@ -460,7 +502,7 @@ enum CropError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .rawNotSupported:
-            return "Cropping is only supported for JPEG images. RAW files are kept pristine."
+            return "This needs a JPEG. Use Edit to develop the RAW into a JPEG first."
         case .loadFailed:
             return "Failed to load the image."
         case .rawDevelopFailed:

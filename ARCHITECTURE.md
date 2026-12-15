@@ -10,7 +10,7 @@
 - **File operations**: FileManager + NSWorkspace (macOS Trash) / `FileManager.trashItem` (iPadOS Recently Deleted)
 - **Minimum deployment**: macOS 14.0 (Sonoma); iPadOS 17.0
 - **Build system**: Swift Package Manager for the Mac app (`build.sh`, `test.sh`, `make-app.sh`); an XcodeGen-generated Xcode project for the iPad app (`project.yml`, `make-ipad.sh`)
-- **Testing**: XCTest (unit, 170 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
+- **Testing**: XCTest (unit, 182 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
 
 ## Project Structure
 
@@ -81,7 +81,7 @@ photo-triage/
 │   ├── EditHistoryTests.swift        # Snapshot undo/redo incl. backup removal/recreation
 │   ├── ImagingUtilitiesTests.swift   # Histogram, clipping masks, ImagePipeline, TriageState sentinels
 │   ├── KeyEventMatcherTests.swift    # Shortcut matching ("+" with/without Shift), default binding collisions
-│   ├── RAWEditTests.swift            # RAW-sourced edits: development, RAW-stage exposure, preview = saved file, EditPlan, undo
+│   ├── RAWEditTests.swift            # RAW edits: development, RAW-stage exposure, preview = saved file, EditPlan/source choice, RAW-only photos, undo
 │   ├── TestSupport.swift             # Real-JPEG fixture helpers; synthetic linear-DNG writer (a genuine RAW file)
 │   ├── DHashTests.swift, ColorHistogramTests.swift, CropServiceTests.swift, SentinelStateTests.swift,
 │   ├── ImageFolderTests.swift, KeyBindingsTests.swift, FileExtensionsTests.swift,
@@ -294,19 +294,34 @@ Both edit paths funnel through `writeJPEG(_:to:metadataFrom:editNote:)`, which w
 
 ## RAW-sourced edits (RAWDeveloper)
 
-For a RAW+JPEG pair, crop/straighten/tone edits start from the RAW rather than the camera JPEG. Only the JPEG is ever written.
+An edit reads its pixels from one of two sources and always writes the JPEG:
+
+| Source | Used for | Effect |
+|---|---|---|
+| **Camera JPEG** (its backup once edited) | default for every photo that has a JPEG | crop/straighten/tone on the camera's rendering — the camera's development is kept |
+| **RAW**, developed by `RAWDeveloper` | when the user sets the sidebar's light/colour source to RAW; always for RAW-only photos | tone adjustments act on sensor data; the system's rendering replaces the camera's |
 
 ```
 Edit pressed ─► EditPlan.make(jpegURL:rawURL:)   (off main; may download the RAW from iCloud)
-                 ├─ RAW developable?  → sourceURL = RAW
-                 ├─ else edited before → sourceURL = backup JPEG
-                 └─ else               → sourceURL = nil (the JPEG itself)
+                 outputURL       the JPEG that is written (RAW-only: <stem>.JPG, not there yet)
+                 jpegAvailable   a camera JPEG exists      jpegSourceURL  its backup, once edited
+                 rawSourceURL    the RAW, if developable   usesRAW        source the edit opens on
                  + previous crop / rotation / adjustments from the sidecar
 
-CropOverlay(url: source)        RAW → RAWPreviewSession (one CIRAWFilter kept open, 1500 px renders)
-Apply ─► CropService.applyCrop(to: jpeg, sourceURL: RAW)
-          RAWDeveloper.render → fine rotation → crop → writeJPEG (metadata from the camera JPEG)
+CropOverlay(plan:, usesRAW: $binding)
+   url = plan.sourceURL(usingRAW:)     JPEG → ImageIO thumbnail
+                                       RAW  → RAWPreviewSession (one CIRAWFilter kept open, 1500 px renders)
+   sidebar: Crop, Straighten │ JPEG/RAW switch (only if plan.canChooseSource) │ Light, Color
+
+Apply ─► AppState.applyEdit(sourceURL: plan.sourceURL(usingRAW:))
+          └► CropService.applyCrop(to: plan.outputURL, sourceURL:)
+               JPEG source: decode → tone LUT → fine rotation → crop → writeJPEG
+               RAW source:  RAWDeveloper.render → fine rotation → crop → writeJPEG
 ```
+
+`usesRAW` starts false for a first edit — cropping or levelling a pair must not swap the camera's rendering for the system's — and is restored from the sidecar (`source: "raw"`) on a re-edit. Flipping the switch changes `url`, so `CropOverlay`'s `.task(id: url)` reloads the picture; the crop in progress is carried across with `CropRect.scaled(from:to:)` because the RAW and the JPEG can differ in size, and the previous picture stays on screen until the new one is ready. If the RAW fails to open at that point the binding is set back to JPEG.
+
+**RAW-only photos.** `ImageAsset.editOutputURL` is `jpegURL`, or for a RAW-only asset `RAWDeveloper.developedJPEGURL(for: rawURL)`. `applyCrop` creates that file (no backup — there is no camera original — and the sidecar is marked `developedOnly`); `AppState.performFileEdit` then calls `asset.adoptDevelopedJPEG`, which copies the sentinels from the RAW to the JPEG and flips `displayURL`/`jpegURL` (both `@Published`), so the asset is a pair without a rescan. For undo, `EditHistory.capture` records "no file" (`imageCopy == nil`); restoring that snapshot deletes the JPEG and `AppState.undo` calls `dropDevelopedJPEG`. A `developedOnly` JPEG is never offered as a JPEG source by `EditPlan` — editing it would stack adjustments on top of the ones already baked in — so re-edits develop the RAW again from the saved settings. (If the RAW has since disappeared it is edited as an ordinary JPEG, with a backup.)
 
 **Two stages.** `RAWDeveloper.split` divides `ImageAdjustments`:
 
@@ -320,15 +335,15 @@ Apply ─► CropService.applyCrop(to: jpeg, sourceURL: RAW)
 - The developed image is upright (the RAW engine applies the orientation tag), so crop rects are in the RAW's upright pixel space. That can differ from the camera JPEG's by a few pixels, or by a lot if the camera saved a smaller JPEG — hence `CropMetadata.source == "raw"` in the sidecar, and `EditPlan` rescaling a crop saved by an earlier JPEG-sourced edit.
 - Output colour space = the camera JPEG's own RGB space (`RAWDeveloper.outputColorSpace(matching:)`), sRGB otherwise.
 - Metadata is copied from the camera JPEG backup as for any edit; the EXIF UserComment records `developed from <RAW name>`.
-- `RAWDeveloper.filter(for:)` returning nil (unsupported camera, damaged file, iCloud download failed) makes `EditPlan` fall back to the JPEG path. A develop failure at save time throws `CropError.rawDevelopFailed`; `applyCrop` removes a backup it created for an edit that then failed.
-- Undo/redo need nothing special: `EditHistory` snapshots the JPEG and its sidecar either way.
-- Not covered: RAW-only assets (there is no JPEG to write, and `ImageAsset.displayURL` is immutable), and 90° rotation, which re-saves the current JPEG.
+- `RAWDeveloper.filter(for:)` returning nil (unsupported camera, damaged file, iCloud download failed) leaves `EditPlan.rawSourceURL` nil: a pair is then JPEG-only, a RAW-only photo is not editable (`canEdit == false`). A develop failure at save time throws `CropError.rawDevelopFailed`; `applyCrop` removes a backup or a new file it created for an edit that then failed.
+- Metadata for a `developedOnly` JPEG is taken from the RAW — only the EXIF/TIFF/GPS/IPTC groups, not the RAW's sensor-format keys.
+- 90° rotation (`applyRotation`) always re-saves the current JPEG and needs one to exist.
 
 ## CropOverlay
 
 ### Live preview
 
-The ≤1500 px base `CGImage` is kept alongside the displayed `NSImage`. A `.task(id: PreviewRenderKey(adjustments, clipping, hasImage))` debounces for 12 ms, then renders in a detached task: tone LUT (32³) → `Histogram.compute` → `ClippingAnalyzer.buildMasks(from:)` when W is on. Because the task is keyed on the adjustments, a newer slider value cancels the older render, so a slow render can never overwrite a newer one (the previous implementation spawned an unkeyed task per change and round-tripped through TIFF with a fresh `CIContext` each time).
+The ≤1500 px base `CGImage` is kept alongside the displayed `NSImage`. A `.task(id: PreviewRenderKey(adjustments, clipping, hasImage, generation))` debounces for 12 ms, then renders in a detached task: tone LUT (32³) → `Histogram.compute` → `ClippingAnalyzer.buildMasks(from:)` when W is on. Because the task is keyed on the adjustments, a newer slider value cancels the older render, so a slow render can never overwrite a newer one (the previous implementation spawned an unkeyed task per change and round-tripped through TIFF with a fresh `CIContext` each time).
 
 While editing, `PreviewView` only accepts edit keys (Return, Esc, W); navigation/decision keys show a toast instead of silently discarding the edit.
 
@@ -586,7 +601,7 @@ swift build -c release     # → .build/release/PhotoTriage
 # .app bundle (ad-hoc signed, double-clickable)
 ./make-app.sh              # → PhotoTriage.app
 
-# Unit tests (170 tests as of current build)
+# Unit tests (182 tests as of current build)
 swift test
 
 # iPad app (needs full Xcode + XcodeGen)

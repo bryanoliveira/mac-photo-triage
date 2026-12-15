@@ -4,10 +4,11 @@ import CoreImage
 
 /// Edit overlay: crop handles, right sidebar with preset picker, horizon slider, and tone adjustments.
 struct CropOverlay: View {
-    /// The file whose pixels are edited. A RAW file is developed through `RAWDeveloper`.
-    let url: URL
-    /// The JPEG the edit will be written to (its colour space is used for a RAW preview)
-    var outputURL: URL? = nil
+    /// What the photo can be edited from: the camera JPEG and/or its RAW
+    let plan: EditPlan
+    /// Tone source chosen in the sidebar: the RAW's data (developed through `RAWDeveloper`) or
+    /// the camera JPEG. Crop and straighten apply to whichever is shown.
+    @Binding var usesRAW: Bool
     @Binding var cropRect: CropRect?
     @Binding var preset: CropPreset
     @Binding var imageSize: CGSize
@@ -23,6 +24,10 @@ struct CropOverlay: View {
     @State private var baseCGImage: CGImage?
     /// The RAW held open for the preview when `url` is a RAW file
     @State private var rawSession: RAWPreviewSession?
+    /// True while a source is being opened (a RAW can take a moment to develop)
+    @State private var isLoadingSource = false
+    /// Bumped whenever a source finishes loading, so the adjusted preview re-renders from it
+    @State private var loadGeneration = 0
     // CI-adjusted version of `image`, updated asynchronously when adjustments change
     @State private var adjustedImage: PlatformImage?
     @State private var histogram: Histogram?
@@ -42,6 +47,9 @@ struct CropOverlay: View {
     private let sidebarWidth: CGFloat = 260
 
     private var displayImage: PlatformImage? { adjustedImage ?? image }
+
+    /// The file whose pixels are being edited
+    private var url: URL { plan.sourceURL(usingRAW: usesRAW) ?? plan.outputURL }
 
     private var displayedImageRect: CGRect {
         guard imageSize.width > 0, imageSize.height > 0,
@@ -89,7 +97,9 @@ struct CropOverlay: View {
                 adjustments: $adjustments,
                 showingOriginalPreview: $showingOriginalPreview,
                 histogram: histogram,
-                rawSourceName: url.isRAW ? url.lastPathComponent : nil
+                plan: plan,
+                usesRAW: $usesRAW,
+                isLoadingSource: isLoadingSource
             )
             .frame(width: sidebarWidth)
             .background(Color.windowBackground)
@@ -99,17 +109,28 @@ struct CropOverlay: View {
             HoldKeyMonitor(keyCode: 50, isPressed: $showingOriginalPreview)
         )
         .task(id: url) {
-            cropRect = nil
-            image = nil
-            baseCGImage = nil
-            adjustedImage = nil
-            rawSession = nil
-            if url.isRAW {
-                await loadRAW()
-            } else {
-                await loadImage()
+            // Switching the tone source swaps the picture under the same edit: the crop is carried
+            // over (rescaled if the RAW and the JPEG differ in size) and the old picture stays up
+            // until the new one is ready.
+            let carried = cropRect.map { (rect: $0, size: imageSize) }
+            if carried == nil {
+                image = nil
+                baseCGImage = nil
+                adjustedImage = nil
+                rawSession = nil
             }
-            if let hint = initialCropHint, imageSize.width > 0, imageSize.height > 0 {
+            isLoadingSource = true
+            let loaded = url.isRAW ? await loadRAW() : await loadImage()
+            guard !Task.isCancelled else { return }
+            isLoadingSource = false
+            guard loaded else {
+                // The RAW could not be opened after all: stay on the camera JPEG
+                if usesRAW, plan.jpegAvailable { usesRAW = false }
+                return
+            }
+            loadGeneration += 1
+            guard imageSize.width > 0, imageSize.height > 0 else { return }
+            if let hint = carried?.rect.scaled(from: carried!.size, to: imageSize) ?? initialCropHint {
                 let w = min(hint.width, imageSize.width)
                 let h = min(hint.height, imageSize.height)
                 let x = max(0, min(hint.x, imageSize.width - w))
@@ -120,7 +141,7 @@ struct CropOverlay: View {
             }
         }
         .task(id: PreviewRenderKey(adjustments: adjustments, clipping: showClippingWarnings,
-                                   hasImage: baseCGImage != nil)) {
+                                   hasImage: baseCGImage != nil, generation: loadGeneration)) {
             await renderAdjustmentPreview()
         }
         .onChange(of: preset)      { _, _ in adjustCropToPreset() }
@@ -230,6 +251,7 @@ struct CropOverlay: View {
         let adjustments: ImageAdjustments
         let clipping: Bool
         let hasImage: Bool
+        let generation: Int
     }
 
     private func renderAdjustmentPreview() async {
@@ -283,19 +305,22 @@ struct CropOverlay: View {
     }
 
     /// Open a RAW edit source: the plain developed image is the "original" the adjustments start from.
-    private func loadRAW() async {
-        let url = url, outputURL = outputURL
+    private func loadRAW() async -> Bool {
+        let url = url
+        // Same colour space the save will use: the camera JPEG's, when there is one
+        let cameraJPEG = plan.jpegAvailable ? (plan.jpegSourceURL ?? plan.outputURL) : nil
         let loaded: (RAWPreviewSession, CGImage)? = await Task.detached(priority: .userInitiated) {
-            let space = RAWDeveloper.outputColorSpace(matching: outputURL)
+            let space = RAWDeveloper.outputColorSpace(matching: cameraJPEG)
             guard let session = RAWPreviewSession(url: url, maxPixel: 1500, colorSpace: space),
                   let base = session.render(.init()) else { return nil }
             return (session, base)
         }.value
-        guard !Task.isCancelled, let (session, base) = loaded else { return }
+        guard !Task.isCancelled, let (session, base) = loaded else { return false }
         rawSession = session
         image = PlatformImage.from(cgImage: base)
         baseCGImage = base
         imageSize = session.fullSize
+        return true
     }
 
     // MARK: - Crop decorations
@@ -463,62 +488,45 @@ struct CropOverlay: View {
 
     /// Load a downscaled preview thumbnail (≤1500 px) and set `imageSize` to native pixel dimensions.
     /// `imageSize` stays at native resolution so crop coordinates remain correct.
-    private func loadImage() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                    DispatchQueue.main.async { continuation.resume() }
-                    return
-                }
-                let orientation = source.exifOrientation
+    /// Open a JPEG edit source at preview size, upright.
+    private func loadImage() async -> Bool {
+        let url = url
+        let loaded: (CGImage, CGSize)? = await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let orientation = source.exifOrientation
 
-                var nativeSize: CGSize = .zero
-                if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                   let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
-                   let ph = props[kCGImagePropertyPixelHeight] as? CGFloat {
-                    switch orientation {
-                    case .right, .left, .rightMirrored, .leftMirrored:
-                        nativeSize = CGSize(width: ph, height: pw)
-                    default:
-                        nativeSize = CGSize(width: pw, height: ph)
-                    }
-                }
-
-                let thumbOptions: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1500
-                ]
-
-                if let thumbCG = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
-                    let nsImage = PlatformImage.from(cgImage: thumbCG)
-                    let size = nativeSize.width > 0 ? nativeSize
-                                                    : CGSize(width: thumbCG.width, height: thumbCG.height)
-                    DispatchQueue.main.async {
-                        self.image = nsImage
-                        self.baseCGImage = thumbCG
-                        self.imageSize = size
-                        continuation.resume()
-                    }
-                } else {
-                    // Fallback: full image with EXIF orientation applied
-                    guard let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-                        DispatchQueue.main.async { continuation.resume() }
-                        return
-                    }
-                    let cgImg = raw.applyingExifOrientation(orientation) ?? raw
-                    let nsImage = PlatformImage.from(cgImage: cgImg)
-                    let size = nativeSize.width > 0 ? nativeSize
-                                                    : CGSize(width: cgImg.width, height: cgImg.height)
-                    DispatchQueue.main.async {
-                        self.image = nsImage
-                        self.baseCGImage = cgImg
-                        self.imageSize = size
-                        continuation.resume()
-                    }
+            var nativeSize: CGSize = .zero
+            if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
+               let ph = props[kCGImagePropertyPixelHeight] as? CGFloat {
+                switch orientation {
+                case .right, .left, .rightMirrored, .leftMirrored:
+                    nativeSize = CGSize(width: ph, height: pw)
+                default:
+                    nativeSize = CGSize(width: pw, height: ph)
                 }
             }
-        }
+
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1500
+            ]
+            var cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+            if cgImage == nil, let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                // Fallback: full image with EXIF orientation applied
+                cgImage = raw.applyingExifOrientation(orientation) ?? raw
+            }
+            guard let cgImage else { return nil }
+            return (cgImage, nativeSize.width > 0 ? nativeSize
+                                                  : CGSize(width: cgImage.width, height: cgImage.height))
+        }.value
+        guard !Task.isCancelled, let (cgImage, size) = loaded else { return false }
+        rawSession = nil
+        image = PlatformImage.from(cgImage: cgImage)
+        baseCGImage = cgImage
+        imageSize = size
+        return true
     }
 }
 
@@ -530,8 +538,9 @@ private struct EditSidebarPanel: View {
     @Binding var adjustments: ImageAdjustments
     @Binding var showingOriginalPreview: Bool
     let histogram: Histogram?
-    /// File name of the RAW being developed, when the edit starts from one
-    var rawSourceName: String? = nil
+    let plan: EditPlan
+    @Binding var usesRAW: Bool
+    var isLoadingSource = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -539,26 +548,6 @@ private struct EditSidebarPanel: View {
                 .frame(height: 90)
                 .padding([.horizontal, .top], 12)
                 .padding(.bottom, 8)
-
-            if let rawSourceName {
-                HStack(spacing: 6) {
-                    Text("RAW")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
-                    Text("Editing from \(rawSourceName)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-                .help("Adjustments are applied to the RAW file's sensor data and saved as a new JPEG. The RAW file is not changed.")
-            }
 
             Divider()
 
@@ -600,6 +589,11 @@ private struct EditSidebarPanel: View {
                                 .buttonStyle(.borderless).font(.caption2)
                                 .disabled(fineRotation == 0)
                         }
+                    }
+
+                    if plan.rawSourceURL != nil {
+                        Divider()
+                        toneSourceSection
                     }
 
                     SidebarSection(title: "Light", onReset: resetLight, canReset: !lightIsIdentity) {
@@ -648,6 +642,48 @@ private struct EditSidebarPanel: View {
                     .help("Reset tone, colour and straighten")
             }
             .padding(12)
+        }
+    }
+
+    /// Which file the light and colour tools work on. Crop and straighten (above it) are plain
+    /// geometry: on the JPEG source they leave the camera's rendering untouched.
+    @ViewBuilder
+    private var toneSourceSection: some View {
+        let rawName = plan.rawSourceURL?.lastPathComponent ?? "RAW"
+        SidebarSection(title: "Light & Color Source") {
+            if plan.canChooseSource {
+                HStack(spacing: 8) {
+                    Picker("Light & color source", selection: $usesRAW) {
+                        Text("JPEG").tag(false)
+                        Text("RAW").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(isLoadingSource)
+                    if isLoadingSource { ProgressView().controlSize(.small) }
+                }
+                Text(usesRAW
+                     ? "Light and color are developed from \(rawName)'s sensor data — more room in highlights and shadows, but the system's RAW rendering replaces the camera's look. The RAW file is not changed."
+                     : "Everything is applied to the camera's JPEG, keeping its look. Crop and straighten never re-develop the photo. Choose RAW to adjust light and color from \(rawName).")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("RAW")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
+                    Text(plan.createsJPEG
+                         ? "This photo has no JPEG. Apply develops \(rawName) into \(plan.outputURL.lastPathComponent) next to it; the RAW file is not changed."
+                         : "\(plan.outputURL.lastPathComponent) was developed from \(rawName), so edits start from the RAW again. The RAW file is not changed.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 

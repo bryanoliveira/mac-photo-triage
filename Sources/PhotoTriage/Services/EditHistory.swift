@@ -7,7 +7,8 @@ import Foundation
 /// before the edit and redone by restoring the one taken just after — so undo always returns to
 /// the *previous* state, not all the way back to the original.
 struct EditSnapshot: Equatable {
-    let imageCopy: URL
+    /// nil when the file did not exist yet (before a RAW-only photo's JPEG was first developed)
+    let imageCopy: URL?
     let sidecarCopy: URL?
     let hadBackup: Bool
 }
@@ -23,8 +24,12 @@ enum EditHistory {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let id = UUID().uuidString
-        let imageCopy = directory.appendingPathComponent("\(id)-\(url.lastPathComponent)")
-        try fm.copyItem(at: url, to: imageCopy)
+        var imageCopy: URL?
+        if fm.fileExists(atPath: url.path) {
+            let copy = directory.appendingPathComponent("\(id)-\(url.lastPathComponent)")
+            try fm.copyItem(at: url, to: copy)
+            imageCopy = copy
+        }
 
         let service = CropService()
         let sidecar = service.sidecarURL(for: url)
@@ -45,7 +50,11 @@ enum EditHistory {
         let fm = FileManager.default
         let service = CropService()
 
-        try replace(url, with: snapshot.imageCopy)
+        if let imageCopy = snapshot.imageCopy {
+            try replace(url, with: imageCopy)
+        } else if fm.fileExists(atPath: url.path) {
+            try fm.removeItem(at: url)   // back to "not developed yet"
+        }
 
         let sidecar = service.sidecarURL(for: url)
         if let copy = snapshot.sidecarCopy {
@@ -70,7 +79,7 @@ enum EditHistory {
 
     /// Delete a snapshot's files (e.g. when the edit it belonged to failed).
     static func discard(_ snapshot: EditSnapshot) {
-        try? FileManager.default.removeItem(at: snapshot.imageCopy)
+        if let i = snapshot.imageCopy { try? FileManager.default.removeItem(at: i) }
         if let s = snapshot.sidecarCopy { try? FileManager.default.removeItem(at: s) }
     }
 

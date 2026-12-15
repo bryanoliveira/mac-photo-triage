@@ -5,9 +5,9 @@ import ImageIO
 
 /// Develops camera RAW files so edits start from sensor data instead of the camera's 8-bit JPEG.
 ///
-/// For a RAW+JPEG pair, Edit mode and `CropService.applyCrop` read the RAW through here and write
-/// the result over the paired JPEG (whose camera original is backed up first). The RAW file itself
-/// is never modified.
+/// When the user points the tone tools at the RAW (or the photo is RAW-only), Edit mode and
+/// `CropService.applyCrop` read the RAW through here and write the result to the paired JPEG
+/// (whose camera original is backed up first). The RAW file itself is never modified.
 ///
 /// The edit is split in two stages:
 /// 1. **RAW stage** — applied by Apple's RAW engine (`CIRAWFilter`) on linear sensor data, before
@@ -91,6 +91,14 @@ enum RAWDeveloper {
         return CIContext.shared.createCGImage(toned, from: developed.extent, format: .RGBA8, colorSpace: colorSpace)
     }
 
+    /// Where the JPEG developed from a RAW-only photo goes: beside the RAW, same name. Matches the
+    /// RAW's extension case (IMG_1.CR3 → IMG_1.JPG, img_1.dng → img_1.jpg).
+    static func developedJPEGURL(for rawURL: URL) -> URL {
+        let ext = rawURL.pathExtension
+        let upper = !ext.isEmpty && ext == ext.uppercased()
+        return rawURL.deletingPathExtension().appendingPathExtension(upper ? "JPG" : "jpg")
+    }
+
     /// The colour space a RAW edit is written in: the paired JPEG's own RGB space (so an Adobe RGB
     /// or P3 shooter keeps their gamut), falling back to sRGB.
     static func outputColorSpace(matching jpegURL: URL?) -> CGColorSpace {
@@ -134,56 +142,82 @@ final class RAWPreviewSession: @unchecked Sendable {
     }
 }
 
-/// What Edit mode starts from for one photo: which file supplies the pixels and the settings of
-/// the previous edit, if there was one.
+/// What Edit mode can start from for one photo, and the settings of its previous edit.
+///
+/// A photo offers up to two sources:
+/// - **JPEG** — the camera's own JPEG (its pristine backup once the photo has been edited). Crop,
+///   straighten and tone are applied to the camera's rendering, which is therefore kept.
+/// - **RAW** — the RAW partner, developed by `RAWDeveloper`. Tone adjustments then work on sensor
+///   data; the price is the system's rendering instead of the camera's.
+///
+/// A new edit starts on the JPEG, so cropping and levelling never re-develop the photo; the user
+/// switches the tone tools to the RAW when they want its data. A RAW-only photo has no camera JPEG
+/// at all: it can only be developed, and its first edit creates the JPEG.
 struct EditPlan: Equatable {
-    /// File whose pixels are edited; nil = the JPEG itself (never edited, no usable RAW)
-    var sourceURL: URL?
-    /// Crop of the previous edit, in the source's upright pixel space
+    /// The JPEG the edit is written to (for a RAW-only photo it does not exist yet)
+    var outputURL: URL
+    /// Whether a camera JPEG exists to edit
+    var jpegAvailable = false
+    /// Where the camera JPEG's pixels are read from: its backup once edited; nil = `outputURL` itself
+    var jpegSourceURL: URL?
+    /// The RAW partner, when this system can develop it
+    var rawSourceURL: URL?
+    /// Source selected when Edit opens (the previous edit's source; JPEG for a first edit)
+    var usesRAW = false
+    /// Crop of the previous edit, in the upright pixel space of the selected source
     var cropHint: CropRect?
     var rotation: Double = 0
     var adjustments = ImageAdjustments()
 
-    var editsRAW: Bool { sourceURL?.isRAW == true }
+    var canEdit: Bool { jpegAvailable || rawSourceURL != nil }
+    /// Both sources exist, so the tone tools can be pointed at either
+    var canChooseSource: Bool { jpegAvailable && rawSourceURL != nil }
+    /// True when saving will create the JPEG (RAW-only photo)
+    var createsJPEG: Bool { !jpegAvailable && !FileManager.default.fileExists(atPath: outputURL.path) }
 
-    /// Decide the source for editing `jpegURL`. Reads files (and may download a RAW from iCloud),
-    /// so call it off the main thread.
-    /// - A developable RAW partner is always the source.
-    /// - Otherwise a previously-edited JPEG is re-edited from its pristine backup.
-    static func make(jpegURL: URL, rawURL: URL?) -> EditPlan {
+    /// The file an edit reads its pixels from, to pass to `CropService.applyCrop(sourceURL:)`.
+    /// nil means the JPEG at `outputURL` itself.
+    func sourceURL(usingRAW: Bool) -> URL? {
+        if usingRAW || !jpegAvailable, let rawSourceURL { return rawSourceURL }
+        return jpegSourceURL
+    }
+
+    /// Work out the sources for a photo. Reads files (and may download a RAW from iCloud), so
+    /// call it off the main thread.
+    static func make(jpegURL: URL?, rawURL: URL?) -> EditPlan {
+        let rawSize = rawURL.flatMap { RAWDeveloper.orientedPixelSize(url: $0) }
+        let rawSource = rawSize != nil ? rawURL : nil
+
+        // RAW-only: nothing to edit but the RAW; saving develops it into a new JPEG beside it
+        guard let jpegURL else {
+            let output = rawURL.map { RAWDeveloper.developedJPEGURL(for: $0) } ?? URL(fileURLWithPath: "/dev/null")
+            return EditPlan(outputURL: output, rawSourceURL: rawSource, usesRAW: rawSource != nil)
+        }
+
         let service = CropService()
         let backup = service.backupURL(for: jpegURL)
         let hasBackup = FileManager.default.fileExists(atPath: backup.path)
-        let meta = hasBackup ? service.cropMetadata(for: jpegURL) : nil
+        let meta = service.cropMetadata(for: jpegURL)
+        // A JPEG this app developed from a RAW-only photo: there is no camera rendering behind it,
+        // so it is always re-developed (editing it as a JPEG would apply its adjustments twice)
+        let developedOnly = meta?.developedOnly == true && !hasBackup && rawSource != nil
 
-        var plan = EditPlan()
-        var sourceSize: CGSize?
-        if let rawURL, let size = RAWDeveloper.orientedPixelSize(url: rawURL) {
-            plan.sourceURL = rawURL
-            sourceSize = size
-        } else if hasBackup {
-            plan.sourceURL = backup
-            sourceSize = ImagePipeline.orientedPixelSize(url: backup)
-        }
-        guard hasBackup, let sourceSize else { return plan }
+        var plan = EditPlan(outputURL: jpegURL, jpegAvailable: !developedOnly,
+                            jpegSourceURL: hasBackup ? backup : nil, rawSourceURL: rawSource)
+        guard hasBackup || developedOnly else { return plan }   // never edited: start clean, on the JPEG
 
+        plan.usesRAW = developedOnly || (meta?.editedFromRAW == true && rawSource != nil)
+        let sourceSize = plan.usesRAW ? rawSize : ImagePipeline.orientedPixelSize(url: backup)
         if let meta {
             plan.rotation = meta.rotation
             plan.adjustments = meta.adjustments ?? .init()
-            let saved = CropRect(x: meta.cropX, y: meta.cropY, width: meta.cropWidth, height: meta.cropHeight)
-            if meta.editedFromRAW == plan.editsRAW {
-                plan.cropHint = saved
-            } else if !meta.editedFromRAW, let jpegSize = ImagePipeline.orientedPixelSize(url: backup),
-                      jpegSize.width > 0, jpegSize.height > 0 {
-                // The earlier edit was made from the JPEG; the RAW can be a few pixels larger
-                let sx = sourceSize.width / jpegSize.width, sy = sourceSize.height / jpegSize.height
-                plan.cropHint = CropRect(x: saved.x * sx, y: saved.y * sy,
-                                         width: saved.width * sx, height: saved.height * sy)
+            if meta.editedFromRAW == plan.usesRAW {
+                plan.cropHint = CropRect(x: meta.cropX, y: meta.cropY, width: meta.cropWidth, height: meta.cropHeight)
             }
         }
-        if plan.cropHint == nil, let current = ImagePipeline.orientedPixelSize(url: jpegURL) {
-            // No usable record of the last crop (e.g. it was a 90° rotation): centre one of the
-            // current size on the source
+        if plan.cropHint == nil, let sourceSize, let current = ImagePipeline.orientedPixelSize(url: jpegURL) {
+            // No usable record of the last crop (it was a 90° rotation, or it was made from a RAW
+            // that is no longer readable): centre one of the current size on the source
             let width = min(current.width, sourceSize.width), height = min(current.height, sourceSize.height)
             plan.cropHint = CropRect(x: max(0, (sourceSize.width - width) / 2),
                                      y: max(0, (sourceSize.height - height) / 2),

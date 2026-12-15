@@ -37,6 +37,9 @@ enum TestImages {
         return url
     }
 
+    /// Camera model written into the synthetic DNGs
+    static let dngModel = "Synthetic Linear"
+
     /// Write a minimal, genuine camera-RAW file: an uncompressed 16-bit linear DNG, which Apple's
     /// RAW engine develops like any other RAW. `pixel` returns linear sensor values (65535 = the
     /// sensor's white level) for column `x`, row `y`.
@@ -81,7 +84,7 @@ enum TestImages {
         let entries: [Entry] = [
             long(254, [0]), long(256, [UInt32(width)]), long(257, [UInt32(height)]),
             short(258, [16, 16, 16]), short(259, [1]), short(262, [34892]),          // LinearRaw
-            ascii(271, "PhotoTriage"), ascii(272, "Synthetic Linear"),
+            ascii(271, "PhotoTriage"), ascii(272, dngModel),
             long(stripOffsetsTag, [0]), short(274, [orientation]), short(277, [3]),
             long(278, [UInt32(height)]), long(279, [UInt32(pixels.count)]), short(284, [1]),
             bytes(50706, [1, 4, 0, 0]), bytes(50707, [1, 1, 0, 0]),                   // DNG version

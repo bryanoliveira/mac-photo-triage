@@ -7,10 +7,10 @@ final class ImageAsset: Identifiable, ObservableObject, Equatable, Hashable {
     let id: UUID
 
     /// Primary display URL (JPEG if pair exists, otherwise RAW)
-    let displayURL: URL
+    @Published private(set) var displayURL: URL
 
     /// JPEG URL if exists
-    let jpegURL: URL?
+    @Published private(set) var jpegURL: URL?
 
     /// RAW URL if exists
     let rawURL: URL?
@@ -100,6 +100,34 @@ final class ImageAsset: Identifiable, ObservableObject, Equatable, Hashable {
         self.stem = jpegURL.stem
         self.folderURL = jpegURL.deletingLastPathComponent()
         self.sentinelState = SentinelState(for: jpegURL)
+    }
+
+    // MARK: - Developed JPEG (RAW-only photos)
+
+    /// The JPEG an edit of this photo is written to. A RAW-only photo has none until its first
+    /// edit develops one beside the RAW.
+    var editOutputURL: URL? {
+        jpegURL ?? rawURL.map { RAWDeveloper.developedJPEGURL(for: $0) }
+    }
+
+    /// The first edit of a RAW-only photo developed `url` beside the RAW: the asset becomes a
+    /// RAW+JPEG pair, and the JPEG takes over as the file that is shown and carries the decision.
+    func adoptDevelopedJPEG(_ url: URL) throws {
+        guard jpegURL == nil, rawURL != nil else { return }
+        try sentinelState.copySentinels(to: url)
+        jpegURL = url
+        displayURL = url
+        sentinelState = SentinelState(for: url)
+    }
+
+    /// Undo of `adoptDevelopedJPEG`, once the developed JPEG has been removed again.
+    func dropDevelopedJPEG() {
+        guard let rawURL, jpegURL != nil else { return }
+        // The RAW already mirrors every decision; drop the JPEG's own markers
+        for type in SentinelType.allCases { try? sentinelState.set(type, value: false) }
+        jpegURL = nil
+        displayURL = rawURL
+        sentinelState = SentinelState(for: rawURL)
     }
 
     // MARK: - Actions

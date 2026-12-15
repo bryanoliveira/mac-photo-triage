@@ -16,9 +16,10 @@ struct PreviewView: View {
     @State private var imageAdjustments: ImageAdjustments = .init()
     @State private var imageSize: CGSize = .zero
     @State private var hasOriginalBackup: Bool = false
-    /// Where Edit mode's pixels come from: the RAW partner of a RAW+JPEG pair, or the backup
-    /// (original) file when re-editing a previously-edited JPEG. nil = the JPEG itself.
-    @State private var cropSourceURL: URL?
+    /// What this photo can be edited from (camera JPEG and/or RAW) — set while editing
+    @State private var editPlan: EditPlan?
+    /// The user's choice of tone source: the RAW's data, or the camera JPEG
+    @State private var editUsesRAW = false
     /// True while the edit source is being worked out (may wait for an iCloud download)
     @State private var isPreparingEdit = false
     /// Exact crop rect (in original pixel space) to restore when re-entering Edit mode
@@ -43,10 +44,10 @@ struct PreviewView: View {
             // Main image view
             ZStack {
                 if let asset = appState.previewAsset {
-                    if isEditing {
+                    if isEditing, let plan = editPlan {
                         CropOverlay(
-                            url: cropSourceURL ?? asset.displayURL,
-                            outputURL: asset.displayURL,
+                            plan: plan,
+                            usesRAW: $editUsesRAW,
                             cropRect: $cropRect,
                             preset: $cropPreset,
                             imageSize: $imageSize,
@@ -207,13 +208,9 @@ struct PreviewView: View {
 
     private func enterEditMode() {
         guard let asset = appState.previewAsset else { return }
-        guard asset.displayURL.isJPEG else {
-            appState.errorMessage = CropError.rawNotSupported.localizedDescription
-            return
-        }
         guard !isEditing, !isPreparingEdit else { return }
         isPreparingEdit = true
-        let jpegURL = asset.displayURL, rawURL = asset.rawURL
+        let jpegURL = asset.jpegURL, rawURL = asset.rawURL
         Task {
             // Off the main thread: probing the RAW opens it, and may first download it from iCloud
             let plan = await Task.detached(priority: .userInitiated) {
@@ -222,7 +219,12 @@ struct PreviewView: View {
             isPreparingEdit = false
             // The user may have moved to another photo while this was being worked out
             guard appState.previewAsset?.id == asset.id, appState.currentView == .preview else { return }
-            cropSourceURL = plan.sourceURL
+            guard plan.canEdit else {
+                appState.errorMessage = CropError.rawDevelopFailed.localizedDescription
+                return
+            }
+            editPlan = plan
+            editUsesRAW = plan.usesRAW
             cropFineRotation = plan.rotation
             cropInitialHint = plan.cropHint
             imageAdjustments = plan.adjustments
@@ -235,7 +237,8 @@ struct PreviewView: View {
         cropRect = nil
         cropFineRotation = 0
         imageAdjustments = .init()
-        cropSourceURL = nil
+        editPlan = nil
+        editUsesRAW = false
         cropInitialHint = nil
     }
 
@@ -255,11 +258,11 @@ struct PreviewView: View {
     }
 
     private func applyEdit() {
-        guard let asset = appState.previewAsset, let crop = cropRect, !isSaving else { return }
+        guard let asset = appState.previewAsset, let plan = editPlan, let crop = cropRect, !isSaving else { return }
         isSaving = true
         let fineRot = cropFineRotation
         let adj = imageAdjustments
-        let src = cropSourceURL
+        let src = plan.sourceURL(usingRAW: editUsesRAW)
         Task {
             let ok = await appState.applyEdit(to: asset, cropRect: crop, rotation: fineRot,
                                               adjustments: adj, sourceURL: src)
@@ -354,7 +357,7 @@ struct PreviewToolbar: View {
             } else {
                 ToolbarButton(title: "Edit", systemImage: "slider.horizontal.3", compact: compact,
                               help: "Crop, straighten and adjust tone (↩)", action: onEnterEdit)
-                    .disabled(appState.previewAsset?.displayURL.isJPEG != true)
+                    .disabled(appState.previewAsset == nil)
 
                 if hasOriginalBackup {
                     ToolbarButton(title: "Restore Original", systemImage: "arrow.counterclockwise", compact: compact,

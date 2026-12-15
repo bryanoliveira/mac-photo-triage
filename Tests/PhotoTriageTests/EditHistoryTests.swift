@@ -58,11 +58,26 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertNotNil(service.cropMetadata(for: url), "edit 1's sidecar is restored")
     }
 
+    func testSnapshotOfAFileThatDoesNotExistYetRestoresToNoFile() async throws {
+        // Before a RAW-only photo's JPEG is developed there is nothing at its path
+        let url = dir.appendingPathComponent("new.jpg")
+        let before = try EditHistory.capture(url, in: snapshotDir)
+        XCTAssertNil(before.imageCopy)
+
+        try TestImages.makeJPEG(at: url)
+        let after = try EditHistory.capture(url, in: snapshotDir)
+
+        try EditHistory.restore(before, to: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try EditHistory.restore(after, to: url, originalIfMissing: before.imageCopy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testDiscardRemovesSnapshotFiles() throws {
         let url = try TestImages.makeJPEG(at: dir.appendingPathComponent("c.jpg"))
         let snap = try EditHistory.capture(url, in: snapshotDir)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: snap.imageCopy.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(snap.imageCopy).path))
         EditHistory.discard(snap)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: snap.imageCopy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(snap.imageCopy).path))
     }
 }

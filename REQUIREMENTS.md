@@ -169,7 +169,7 @@ Strategy: no ML, fully offline, fast.
 
 - **Matching**: same filename stem (e.g., `IMG_1234.CR3` ↔ `IMG_1234.JPG`)
 - **Display priority**: always show JPEG when pair exists; show RAW only if no JPEG
-- **Edits**: only the JPEG is ever written; the RAW is kept pristine (CropService enforces this). For a pair, crop/straighten/tone edits are **developed from the RAW** and the result replaces the paired JPEG — see "Editing from RAW" below. 90° rotation re-saves the current JPEG
+- **Edits**: only the JPEG is ever written; the RAW is kept pristine (CropService enforces this). Crop, straighten and 90° rotation are applied to the camera JPEG; light and colour work on the JPEG or — at the user's choice — on the RAW's data. See "Editing from RAW" below
 - **Trash**: moving one member trashes the entire pair (JPEG + RAW sentinels created)
 - **Supported RAW extensions**: CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2
 
@@ -205,14 +205,26 @@ Only JPEG files are written; RAW files are never modified.
 
 ### Editing from RAW
 
-- When the photo is a RAW+JPEG pair and the system can develop the RAW, Edit mode loads the RAW instead of the JPEG. The sidebar shows a RAW badge with the file name
-- **Apply** develops the RAW with the adjustments and saves it as the paired JPEG (same file name, camera JPEG backed up first, EXIF/GPS/capture date carried over from the camera JPEG, colour space matching it)
-- Negative **Exposure** is applied by the RAW engine on sensor data, so it recovers highlight detail the camera JPEG had flattened; every other adjustment (and positive exposure, which rolls highlights off) runs through the same tone pipeline as JPEG edits, on the developed image at full precision
-- The live preview and the saved file go through the same code, so they match
-- Re-entering Edit restores the previous crop, straighten and adjustments and starts from the RAW again; an earlier edit made from the JPEG is carried over (its crop rescaled if the RAW's dimensions differ)
+The editing tools form two groups:
+
+- **Geometry — crop, straighten, 90° rotation.** Applied directly to the camera JPEG, so the camera's development (colour, contrast, sharpening, noise reduction) is kept. Entering Edit on a pair never re-develops the photo by itself
+- **Light and colour.** When the photo is a pair whose RAW the system can develop, the sidebar shows a **JPEG / RAW** source switch above these sliders:
+  - **JPEG** (default): the sliders adjust the camera JPEG, as for a photo without a RAW
+  - **RAW**: the picture switches to the developed RAW and the sliders act on it. Negative **Exposure** is applied by the RAW engine on sensor data, so it recovers highlight detail the camera JPEG had flattened; every other adjustment (and positive exposure, which rolls highlights off) runs through the same tone pipeline as JPEG edits, on the developed image at full precision. Crop and straighten then apply to the developed image — tone from the RAW necessarily replaces the camera's rendering
+- Switching source keeps the crop (rescaled if RAW and JPEG differ in size), the straighten angle and the slider values; the old picture stays up until the new one has loaded
+- **Apply** writes the paired JPEG (same file name, camera JPEG backed up first, EXIF/GPS/capture date carried over from it, colour space matching it). What Edit shows is what is saved: preview and file go through the same code
+- Re-entering Edit restores the previous crop, straighten and adjustments on the source that edit used
 - **Restore Original** and undoing the first edit bring back the camera's JPEG
-- If the RAW cannot be developed (unsupported camera, damaged, not downloadable from iCloud), Edit silently uses the JPEG as before
-- RAW-only photos (no JPEG partner) cannot be edited
+- If the RAW cannot be developed (unsupported camera, damaged, not downloadable from iCloud), the switch is not shown and edits use the JPEG
+
+**RAW-only photos** (no JPEG partner):
+
+- Edit develops the RAW (no source switch — there is nothing else to edit); the sidebar says which JPEG will be created
+- **Apply** saves `<name>.JPG` beside the RAW (extension case follows the RAW's), with the camera metadata taken from the RAW. The photo becomes a RAW+JPEG pair: the JPEG is displayed, and the keep/trash/favorite decision made on the RAW carries over
+- Undo removes the developed JPEG again and the photo is RAW-only as before; redo brings it back
+- Such a JPEG is the app's own development, not a camera rendering: there is no backup and no Restore Original, and later edits start from the RAW again with the previous settings restored (they are never stacked on the developed JPEG)
+- 90° rotation needs a JPEG; on a RAW-only photo it asks the user to develop one with Edit first
+- A RAW the system cannot develop cannot be edited (an error says so)
 
 ## Progress Tracking
 

@@ -702,42 +702,46 @@ final class AppState: ObservableObject {
 
     /// Rotate 90° and bake it into the JPEG
     func rotate(_ asset: ImageAsset, clockwise: Bool) async {
-        await performFileEdit(on: asset, label: clockwise ? "Rotate Right" : "Rotate Left") {
-            _ = try await CropService().applyRotation(to: asset.displayURL, clockwise: clockwise)
+        await performFileEdit(on: asset, label: clockwise ? "Rotate Right" : "Rotate Left", needsJPEG: true) { url in
+            _ = try await CropService().applyRotation(to: url, clockwise: clockwise)
         }
     }
 
     /// Bake crop + horizon + tone adjustments into the JPEG. Returns true on success.
+    /// `sourceURL` says where the pixels come from (`EditPlan.sourceURL(usingRAW:)`): the camera
+    /// JPEG, or the RAW partner when the user chose to adjust its data. For a RAW-only photo this
+    /// develops its JPEG for the first time and the asset becomes a pair.
     @discardableResult
     func applyEdit(to asset: ImageAsset, cropRect: CropRect, rotation: Double,
                    adjustments: ImageAdjustments, sourceURL: URL?) async -> Bool {
-        await performFileEdit(on: asset, label: "Edit") {
-            _ = try await CropService().applyCrop(to: asset.displayURL, cropRect: cropRect, rotation: rotation,
+        await performFileEdit(on: asset, label: "Edit", needsJPEG: false) { url in
+            _ = try await CropService().applyCrop(to: url, cropRect: cropRect, rotation: rotation,
                                                   adjustments: adjustments, sourceURL: sourceURL)
         }
     }
 
     /// Replace the file with its pristine backup (undoable)
     func restoreOriginal(_ asset: ImageAsset) async {
-        await performFileEdit(on: asset, label: "Restore Original") {
-            try await CropService().restoreOriginal(for: asset.displayURL)
+        await performFileEdit(on: asset, label: "Restore Original", needsJPEG: true) { url in
+            try await CropService().restoreOriginal(for: url)
         }
     }
 
     /// Snapshot → edit → snapshot, then record the edit for undo and refresh every view of the file.
     @discardableResult
-    private func performFileEdit(on asset: ImageAsset, label: String,
-                                 _ operation: () async throws -> Void) async -> Bool {
-        let url = asset.displayURL
-        guard url.isJPEG else {
+    private func performFileEdit(on asset: ImageAsset, label: String, needsJPEG: Bool,
+                                 _ operation: (URL) async throws -> Void) async -> Bool {
+        // The JPEG being written; for a RAW-only photo it does not exist until this edit
+        guard let url = needsJPEG ? asset.jpegURL : asset.editOutputURL, url.isJPEG else {
             errorMessage = CropError.rawNotSupported.localizedDescription
             return false
         }
         var before: EditSnapshot?
         do {
             before = try EditHistory.capture(url)
-            try await operation()
+            try await operation(url)
             let after = try EditHistory.capture(url)
+            try asset.adoptDevelopedJPEG(url)   // no-op unless this created a RAW-only photo's JPEG
             pushUndo(.fileEdit(asset, before: before!, after: after, label: label))
             didModifyFile(asset)
             showToast(label == "Edit" ? "Edit saved" : label)
@@ -773,9 +777,14 @@ final class AppState: ObservableObject {
     func undo() {
         guard let action = undoStack.popLast() else { return }
 
-        if case .fileEdit(let asset, let before, _, let label) = action {
+        if case .fileEdit(let asset, let before, _, let label) = action, let url = asset.editOutputURL {
             do {
-                try EditHistory.restore(before, to: asset.displayURL)
+                try EditHistory.restore(before, to: url)
+                if before.imageCopy == nil {
+                    // The edit had created this JPEG from a RAW-only photo: it is RAW-only again
+                    ImagePipeline.shared.invalidate(url)
+                    asset.dropDevelopedJPEG()
+                }
                 redoStack.append(action)
                 didModifyFile(asset)
                 reveal(asset)
@@ -810,11 +819,12 @@ final class AppState: ObservableObject {
     func redo() {
         guard let action = redoStack.popLast() else { return }
 
-        if case .fileEdit(let asset, let before, let after, let label) = action {
+        if case .fileEdit(let asset, let before, let after, let label) = action, let url = asset.editOutputURL {
             do {
                 // If undo removed the backup (first edit), the "before" copy *is* the original
-                try EditHistory.restore(after, to: asset.displayURL,
+                try EditHistory.restore(after, to: url,
                                         originalIfMissing: before.hadBackup ? nil : before.imageCopy)
+                try asset.adoptDevelopedJPEG(url)
                 undoStack.append(action)
                 didModifyFile(asset)
                 reveal(asset)
