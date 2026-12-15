@@ -4,7 +4,10 @@ import CoreImage
 
 /// Edit overlay: crop handles, right sidebar with preset picker, horizon slider, and tone adjustments.
 struct CropOverlay: View {
+    /// The file whose pixels are edited. A RAW file is developed through `RAWDeveloper`.
     let url: URL
+    /// The JPEG the edit will be written to (its colour space is used for a RAW preview)
+    var outputURL: URL? = nil
     @Binding var cropRect: CropRect?
     @Binding var preset: CropPreset
     @Binding var imageSize: CGSize
@@ -18,6 +21,8 @@ struct CropOverlay: View {
     // Base image (thumbnail at display resolution, EXIF-corrected)
     @State private var image: PlatformImage?
     @State private var baseCGImage: CGImage?
+    /// The RAW held open for the preview when `url` is a RAW file
+    @State private var rawSession: RAWPreviewSession?
     // CI-adjusted version of `image`, updated asynchronously when adjustments change
     @State private var adjustedImage: PlatformImage?
     @State private var histogram: Histogram?
@@ -83,7 +88,8 @@ struct CropOverlay: View {
                 fineRotation: $fineRotation,
                 adjustments: $adjustments,
                 showingOriginalPreview: $showingOriginalPreview,
-                histogram: histogram
+                histogram: histogram,
+                rawSourceName: url.isRAW ? url.lastPathComponent : nil
             )
             .frame(width: sidebarWidth)
             .background(Color.windowBackground)
@@ -97,7 +103,12 @@ struct CropOverlay: View {
             image = nil
             baseCGImage = nil
             adjustedImage = nil
-            await loadImage()
+            rawSession = nil
+            if url.isRAW {
+                await loadRAW()
+            } else {
+                await loadImage()
+            }
             if let hint = initialCropHint, imageSize.width > 0, imageSize.height > 0 {
                 let w = min(hint.width, imageSize.width)
                 let h = min(hint.height, imageSize.height)
@@ -229,8 +240,13 @@ struct CropOverlay: View {
 
         let adj = adjustments
         let clipping = showClippingWarnings
+        let session = rawSession
         let result = await Task.detached(priority: .userInitiated) {
-            Self.renderPreview(base, adjustments: adj, clipping: clipping)
+            if let session {
+                // RAW: re-develop, so exposure acts on sensor data exactly as the saved file will
+                return Self.analysed(session.render(adj) ?? base, clipping: clipping)
+            }
+            return Self.renderPreview(base, adjustments: adj, clipping: clipping)
         }.value
         guard !Task.isCancelled else { return }
         adjustedImage = adj.isIdentity ? image : PlatformImage.from(cgImage: result.image)
@@ -257,9 +273,29 @@ struct CropOverlay: View {
                 output = rendered
             }
         }
-        return PreviewRender(image: output,
-                             histogram: Histogram.compute(from: output),
-                             masks: clipping ? ClippingAnalyzer.buildMasks(from: output) : nil)
+        return analysed(output, clipping: clipping)
+    }
+
+    private nonisolated static func analysed(_ output: CGImage, clipping: Bool) -> PreviewRender {
+        PreviewRender(image: output,
+                      histogram: Histogram.compute(from: output),
+                      masks: clipping ? ClippingAnalyzer.buildMasks(from: output) : nil)
+    }
+
+    /// Open a RAW edit source: the plain developed image is the "original" the adjustments start from.
+    private func loadRAW() async {
+        let url = url, outputURL = outputURL
+        let loaded: (RAWPreviewSession, CGImage)? = await Task.detached(priority: .userInitiated) {
+            let space = RAWDeveloper.outputColorSpace(matching: outputURL)
+            guard let session = RAWPreviewSession(url: url, maxPixel: 1500, colorSpace: space),
+                  let base = session.render(.init()) else { return nil }
+            return (session, base)
+        }.value
+        guard !Task.isCancelled, let (session, base) = loaded else { return }
+        rawSession = session
+        image = PlatformImage.from(cgImage: base)
+        baseCGImage = base
+        imageSize = session.fullSize
     }
 
     // MARK: - Crop decorations
@@ -494,6 +530,8 @@ private struct EditSidebarPanel: View {
     @Binding var adjustments: ImageAdjustments
     @Binding var showingOriginalPreview: Bool
     let histogram: Histogram?
+    /// File name of the RAW being developed, when the edit starts from one
+    var rawSourceName: String? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -501,6 +539,26 @@ private struct EditSidebarPanel: View {
                 .frame(height: 90)
                 .padding([.horizontal, .top], 12)
                 .padding(.bottom, 8)
+
+            if let rawSourceName {
+                HStack(spacing: 6) {
+                    Text("RAW")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
+                    Text("Editing from \(rawSourceName)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+                .help("Adjustments are applied to the RAW file's sensor data and saved as a new JPEG. The RAW file is not changed.")
+            }
 
             Divider()
 

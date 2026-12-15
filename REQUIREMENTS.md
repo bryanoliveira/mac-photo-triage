@@ -169,7 +169,7 @@ Strategy: no ML, fully offline, fast.
 
 - **Matching**: same filename stem (e.g., `IMG_1234.CR3` ↔ `IMG_1234.JPG`)
 - **Display priority**: always show JPEG when pair exists; show RAW only if no JPEG
-- **Edits**: applied to JPEG only; RAW kept pristine (CropService enforces this)
+- **Edits**: only the JPEG is ever written; the RAW is kept pristine (CropService enforces this). For a pair, crop/straighten/tone edits are **developed from the RAW** and the result replaces the paired JPEG — see "Editing from RAW" below. 90° rotation re-saves the current JPEG
 - **Trash**: moving one member trashes the entire pair (JPEG + RAW sentinels created)
 - **Supported RAW extensions**: CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2
 
@@ -201,7 +201,18 @@ When a JPEG is edited for the first time (crop, rotation, or both):
   - **Restore Original**: explicit button in Preview toolbar and Gallery detail panel
   - **Recrop from original**: entering crop mode on an edited image loads the original for display and allows selecting an area larger than the current (cropped) image
 
-Only JPEG files are edited; RAW files are never modified.
+Only JPEG files are written; RAW files are never modified.
+
+### Editing from RAW
+
+- When the photo is a RAW+JPEG pair and the system can develop the RAW, Edit mode loads the RAW instead of the JPEG. The sidebar shows a RAW badge with the file name
+- **Apply** develops the RAW with the adjustments and saves it as the paired JPEG (same file name, camera JPEG backed up first, EXIF/GPS/capture date carried over from the camera JPEG, colour space matching it)
+- Negative **Exposure** is applied by the RAW engine on sensor data, so it recovers highlight detail the camera JPEG had flattened; every other adjustment (and positive exposure, which rolls highlights off) runs through the same tone pipeline as JPEG edits, on the developed image at full precision
+- The live preview and the saved file go through the same code, so they match
+- Re-entering Edit restores the previous crop, straighten and adjustments and starts from the RAW again; an earlier edit made from the JPEG is carried over (its crop rescaled if the RAW's dimensions differ)
+- **Restore Original** and undoing the first edit bring back the camera's JPEG
+- If the RAW cannot be developed (unsupported camera, damaged, not downloadable from iCloud), Edit silently uses the JPEG as before
+- RAW-only photos (no JPEG partner) cannot be edited
 
 ## Progress Tracking
 

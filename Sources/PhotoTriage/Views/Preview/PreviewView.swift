@@ -16,8 +16,11 @@ struct PreviewView: View {
     @State private var imageAdjustments: ImageAdjustments = .init()
     @State private var imageSize: CGSize = .zero
     @State private var hasOriginalBackup: Bool = false
-    /// When re-editing a previously-edited image, this points to the backup (original) file
+    /// Where Edit mode's pixels come from: the RAW partner of a RAW+JPEG pair, or the backup
+    /// (original) file when re-editing a previously-edited JPEG. nil = the JPEG itself.
     @State private var cropSourceURL: URL?
+    /// True while the edit source is being worked out (may wait for an iCloud download)
+    @State private var isPreparingEdit = false
     /// Exact crop rect (in original pixel space) to restore when re-entering Edit mode
     @State private var cropInitialHint: CropRect?
 
@@ -43,6 +46,7 @@ struct PreviewView: View {
                     if isEditing {
                         CropOverlay(
                             url: cropSourceURL ?? asset.displayURL,
+                            outputURL: asset.displayURL,
                             cropRect: $cropRect,
                             preset: $cropPreset,
                             imageSize: $imageSize,
@@ -207,27 +211,23 @@ struct PreviewView: View {
             appState.errorMessage = CropError.rawNotSupported.localizedDescription
             return
         }
-        let service = CropService()
-        let backup = service.backupURL(for: asset.displayURL)
-        if FileManager.default.fileExists(atPath: backup.path) {
-            cropSourceURL = backup
-            if let meta = service.cropMetadata(for: asset.displayURL) {
-                cropFineRotation = meta.rotation
-                cropInitialHint = CropRect(x: meta.cropX, y: meta.cropY,
-                                           width: meta.cropWidth, height: meta.cropHeight)
-                imageAdjustments = meta.adjustments ?? .init()
-            } else {
-                cropFineRotation = 0
-                cropInitialHint = centeredCropHint(currentURL: asset.displayURL, originalURL: backup)
-                imageAdjustments = .init()
-            }
-        } else {
-            cropSourceURL = nil
-            cropFineRotation = 0
-            cropInitialHint = nil
-            imageAdjustments = .init()
+        guard !isEditing, !isPreparingEdit else { return }
+        isPreparingEdit = true
+        let jpegURL = asset.displayURL, rawURL = asset.rawURL
+        Task {
+            // Off the main thread: probing the RAW opens it, and may first download it from iCloud
+            let plan = await Task.detached(priority: .userInitiated) {
+                EditPlan.make(jpegURL: jpegURL, rawURL: rawURL)
+            }.value
+            isPreparingEdit = false
+            // The user may have moved to another photo while this was being worked out
+            guard appState.previewAsset?.id == asset.id, appState.currentView == .preview else { return }
+            cropSourceURL = plan.sourceURL
+            cropFineRotation = plan.rotation
+            cropInitialHint = plan.cropHint
+            imageAdjustments = plan.adjustments
+            isEditing = true
         }
-        isEditing = true
     }
 
     private func cancelEditMode() {
@@ -237,17 +237,6 @@ struct PreviewView: View {
         imageAdjustments = .init()
         cropSourceURL = nil
         cropInitialHint = nil
-    }
-
-    /// Compute a crop rect centered on the original, matching the current image's display dimensions.
-    private func centeredCropHint(currentURL: URL, originalURL: URL) -> CropRect? {
-        guard let curr = ImagePipeline.orientedPixelSize(url: currentURL),
-              let orig = ImagePipeline.orientedPixelSize(url: originalURL) else { return nil }
-        let cx = (orig.width - curr.width) / 2
-        let cy = (orig.height - curr.height) / 2
-        return CropRect(x: max(0, cx), y: max(0, cy),
-                        width: min(curr.width, orig.width),
-                        height: min(curr.height, orig.height))
     }
 
     /// Load EXIF for `asset` on a background thread if not already cached.

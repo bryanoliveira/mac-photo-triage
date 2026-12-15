@@ -10,7 +10,7 @@
 - **File operations**: FileManager + NSWorkspace (macOS Trash) / `FileManager.trashItem` (iPadOS Recently Deleted)
 - **Minimum deployment**: macOS 14.0 (Sonoma); iPadOS 17.0
 - **Build system**: Swift Package Manager for the Mac app (`build.sh`, `test.sh`, `make-app.sh`); an XcodeGen-generated Xcode project for the iPad app (`project.yml`, `make-ipad.sh`)
-- **Testing**: XCTest (unit, 150 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
+- **Testing**: XCTest (unit, 170 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
 
 ## Project Structure
 
@@ -60,6 +60,7 @@ photo-triage/
 │   │       └── ShortcutSettings.swift    # Preferences: rebind keys table, reset to defaults
 │   ├── Services/
 │   │   ├── CropService.swift         # Apply crop/rotation/tone to JPEG, backups in .photo-triage-originals/, CIContext.shared
+│   │   ├── RAWDeveloper.swift        # CIRAWFilter development for RAW-sourced edits; RAWPreviewSession; EditPlan (which file Edit starts from)
 │   │   ├── EditHistory.swift         # EditSnapshot capture/restore — exact undo/redo for file edits
 │   │   ├── ImagePipeline.swift       # Off-main decoding, thumbnail/screen/full tiers, NSCache, prefetch, invalidation
 │   │   ├── ClippingAnalyzer.swift    # Actor: red/blue clipping masks from a URL (cached) or an in-memory CGImage
@@ -80,7 +81,8 @@ photo-triage/
 │   ├── EditHistoryTests.swift        # Snapshot undo/redo incl. backup removal/recreation
 │   ├── ImagingUtilitiesTests.swift   # Histogram, clipping masks, ImagePipeline, TriageState sentinels
 │   ├── KeyEventMatcherTests.swift    # Shortcut matching ("+" with/without Shift), default binding collisions
-│   ├── TestSupport.swift             # Real-JPEG fixture helpers
+│   ├── RAWEditTests.swift            # RAW-sourced edits: development, RAW-stage exposure, preview = saved file, EditPlan, undo
+│   ├── TestSupport.swift             # Real-JPEG fixture helpers; synthetic linear-DNG writer (a genuine RAW file)
 │   ├── DHashTests.swift, ColorHistogramTests.swift, CropServiceTests.swift, SentinelStateTests.swift,
 │   ├── ImageFolderTests.swift, KeyBindingsTests.swift, FileExtensionsTests.swift,
 │   └── SimilarityEngineTests.swift, ProgressStoreTests.swift
@@ -244,7 +246,7 @@ Shared by `ZoomableImageView` (Preview, owns its `ZoomState`) and `ControlledZoo
 
 ## CropService (actor)
 
-Handles all JPEG file modifications. Only JPEG is ever written; RAW is always kept pristine.
+Handles all JPEG file modifications. Only JPEG is ever written; RAW is always kept pristine — but for a RAW+JPEG pair the pixels of an edit are developed *from* the RAW (see "RAW-sourced edits" below).
 
 ```
 .photo-triage-originals/
@@ -289,6 +291,38 @@ Both edit paths funnel through `writeJPEG(_:to:metadataFrom:editNote:)`, which w
 
 `hasBackup(for url: URL) -> Bool`
 - Checks if backup file exists (used to show/hide Restore Original button)
+
+## RAW-sourced edits (RAWDeveloper)
+
+For a RAW+JPEG pair, crop/straighten/tone edits start from the RAW rather than the camera JPEG. Only the JPEG is ever written.
+
+```
+Edit pressed ─► EditPlan.make(jpegURL:rawURL:)   (off main; may download the RAW from iCloud)
+                 ├─ RAW developable?  → sourceURL = RAW
+                 ├─ else edited before → sourceURL = backup JPEG
+                 └─ else               → sourceURL = nil (the JPEG itself)
+                 + previous crop / rotation / adjustments from the sidecar
+
+CropOverlay(url: source)        RAW → RAWPreviewSession (one CIRAWFilter kept open, 1500 px renders)
+Apply ─► CropService.applyCrop(to: jpeg, sourceURL: RAW)
+          RAWDeveloper.render → fine rotation → crop → writeJPEG (metadata from the camera JPEG)
+```
+
+**Two stages.** `RAWDeveloper.split` divides `ImageAdjustments`:
+
+1. *RAW stage* — `CIRAWFilter.exposure` gets the exposure when it is negative. That gain is applied to linear sensor data before the RAW engine's tone curve, which is what separates highlights the default rendering (and the camera JPEG) compress into near-white.
+2. *Tone stage* — everything else, plus positive exposure (the `ToneMapper` shoulder rolls highlights off; the RAW engine would hard-clip them), goes through the same `ImageAdjustments.applyingCI` LUT as JPEG edits, applied to the developed `CIImage` before it is quantised to 8 bits.
+
+`RAWDeveloper.render(filter:adjustments:maxPixel:colorSpace:cubeDimension:)` is the single implementation of that chain; the preview calls it with `maxPixel: 1500` / a 32³ LUT and the save with full resolution / 64³, so they cannot drift apart (`RAWEditTests.testPreviewMatchesTheSavedFile`).
+
+**Details**
+
+- The developed image is upright (the RAW engine applies the orientation tag), so crop rects are in the RAW's upright pixel space. That can differ from the camera JPEG's by a few pixels, or by a lot if the camera saved a smaller JPEG — hence `CropMetadata.source == "raw"` in the sidecar, and `EditPlan` rescaling a crop saved by an earlier JPEG-sourced edit.
+- Output colour space = the camera JPEG's own RGB space (`RAWDeveloper.outputColorSpace(matching:)`), sRGB otherwise.
+- Metadata is copied from the camera JPEG backup as for any edit; the EXIF UserComment records `developed from <RAW name>`.
+- `RAWDeveloper.filter(for:)` returning nil (unsupported camera, damaged file, iCloud download failed) makes `EditPlan` fall back to the JPEG path. A develop failure at save time throws `CropError.rawDevelopFailed`; `applyCrop` removes a backup it created for an edit that then failed.
+- Undo/redo need nothing special: `EditHistory` snapshots the JPEG and its sidecar either way.
+- Not covered: RAW-only assets (there is no JPEG to write, and `ImageAsset.displayURL` is immutable), and 90° rotation, which re-saves the current JPEG.
 
 ## CropOverlay
 
@@ -552,7 +586,7 @@ swift build -c release     # → .build/release/PhotoTriage
 # .app bundle (ad-hoc signed, double-clickable)
 ./make-app.sh              # → PhotoTriage.app
 
-# Unit tests (150 tests as of current build)
+# Unit tests (170 tests as of current build)
 swift test
 
 # iPad app (needs full Xcode + XcodeGen)

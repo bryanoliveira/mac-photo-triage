@@ -88,7 +88,7 @@
 - [x] 73. Gallery context menu, Show in Finder, reopen last folder at launch, persisted layout preferences, toasts for actions, auto-dismissing error banner, Empty Trash confirmation from every entry point (toolbar, menu, ⌘⌫), better empty states
 - [x] 74. EXIF read during the folder scan so the date sort is correct immediately; date sort tie-broken by filename (descending sort was not a strict ordering)
 - [x] 75. Removed unreferenced stubs (`ImageLoader`, `RAWDecoder`, `UndoService`, `RotationControls`, `ImageRenderer`)
-- [x] 76. Unit tests: 150 total (AppState behaviour, ToneMapper, EditHistory, ImagePipeline/Histogram/clipping, KeyEventMatcher, sorting); UI test stubs for the new behaviour
+- [x] 76. Unit tests: 150 total at the time (170 after Phase 9) (AppState behaviour, ToneMapper, EditHistory, ImagePipeline/Histogram/clipping, KeyEventMatcher, sorting); UI test stubs for the new behaviour
 
 ## Phase 8: iPad app
 - [x] 77. Shared source tree builds for iPadOS 17+ (`project.yml` + XcodeGen, `make-ipad.sh`); AppKit/UIKit differences isolated in `Platform/`
@@ -100,7 +100,17 @@
 - [x] 83. Touch adaptations: swipe to step in Preview, larger crop handles + edit inset, wider triage divider, Share…
 - [x] 84. iPad app icon / accent colour; unit tests compile and run against the iPad target
 
+## Phase 9: Editing from RAW
+- [x] 85. RAW+JPEG pairs are edited from the RAW: `RAWDeveloper` (CIRAWFilter) develops it, the result replaces the paired JPEG, the RAW is never written
+- [x] 86. Negative exposure applied at the RAW stage (highlight recovery from sensor data); other adjustments through the existing tone LUT on the developed image
+- [x] 87. Live Edit preview from the RAW (`RAWPreviewSession`), sharing one render path with the saved file; RAW badge in the Edit sidebar
+- [x] 88. `EditPlan` chooses the edit source (RAW → backup JPEG → JPEG) and restores the previous edit; sidecar records `source: "raw"`
+- [x] 89. Tests on real RAW input via a synthetic linear-DNG writer (170 tests, macOS + iPad simulator)
+
 ## Remaining / Not Yet Implemented
+- [ ] RAW-only photos (no JPEG partner) are not editable — would need to create the JPEG and turn the asset into a pair
+- [ ] RAW editing has only been exercised with synthetic DNGs; check real camera files (CR3/NEF/ARW/RAF) for look, speed on 45 MP files, and RAW-vs-JPEG size differences
+- [ ] Highlights/Shadows/white balance still act after development; moving them into the RAW stage (highlight reconstruction, Kelvin white balance) would use more of the RAW
 - [ ] iPad: test on a physical iPad — real iCloud Drive folders (download-on-demand, sentinels syncing to the Mac), external SD cards, camera RAW formats, Recently Deleted behaviour per provider
 - [ ] iPad: on-screen (no keyboard) equivalents for the less common shortcuts are toolbar-only; consider gestures for keep/trash in Preview
 - [ ] Window size/position persistence (last-opened folder is now remembered)

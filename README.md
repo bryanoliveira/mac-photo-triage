@@ -3,7 +3,7 @@
 A native macOS and iPadOS app for fast, offline triage of DSLR photo folders. Browse a gallery, review images side-by-side against their closest match, and cull duplicates/near-duplicates — all backed by plain files on disk, with no cloud, database lock-in, or ML models.
 
 - **Gallery** — resizable thumbnail grid with filters, sort, keyboard culling and a detail sidebar
-- **Preview** — single-photo view that always shows whether the photo is kept or trashed; arrow keys keep as you go; true 100% zoom; crop, straightening, tone/colour adjustments (with a live histogram) and 90° rotation baked to disk
+- **Preview** — single-photo view that always shows whether the photo is kept or trashed; arrow keys keep as you go; true 100% zoom; crop, straightening, tone/colour adjustments (with a live histogram) and 90° rotation baked to disk. For RAW+JPEG pairs the edit is developed from the RAW file
 - **Triage** — side-by-side comparison against the most similar image, with one-key keep/trash decisions; walks every photo, including ones you've already reviewed
 
 State (`.keep` / `.trash` / `.favorite` / `.reviewed`) is stored as zero-byte sentinel files next to each photo, so it's inspectable and portable without opening the app. See [REQUIREMENTS.md](REQUIREMENTS.md) for the full feature spec and [ARCHITECTURE.md](ARCHITECTURE.md) for how it's implemented.
@@ -66,6 +66,8 @@ Opens a single photo. A pill on the photo and the Keep · Undecided · Trash con
 
 Rotate 90° (⌘←/⌘→ — baked to the JPEG immediately) or press **Edit** (Return) to crop, straighten (±15°) and adjust Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Brightness, Temperature, Tint, Vibrance and Saturation while watching a live histogram. Exposure rolls highlights off instead of clipping, and Shadows/Highlights preserve colour. Clipping warnings (`W`) flash blown highlights/crushed shadows (on the adjusted image while editing); the guiding grid (`H`) overlays rule-of-thirds. All edits back up the original to `.photo-triage-originals/` on first touch; undo (⌘Z) steps back one edit at a time and **Restore Original** is always available.
 
+**RAW+JPEG pairs are edited from the RAW.** When a photo has a RAW partner, Edit opens the RAW (the sidebar shows *Editing from IMG_1234.CR3*), the sliders act on its sensor data, and **Apply** develops it and writes the result over the paired JPEG — so pulling Exposure down or opening Shadows uses detail the camera's 8-bit JPEG never had. The RAW file itself is never modified, the camera's own JPEG stays in `.photo-triage-originals/` (Restore Original brings it back), and because the RAW is developed by the system's RAW engine, the starting point in Edit can look a little different from the camera's JPEG rendering. If the RAW can't be read (unsupported camera, damaged file), Edit falls back to the JPEG. RAW-only photos (no JPEG) are still view-only.
+
 ### Triage
 
 Shows your current image (anchor, left) next to its best-matching candidate (right, with a match %), ranked by a weighted score of perceptual hash, color histogram, capture time, and aspect ratio. Decide with `L` (keep left) / `R` (keep right) / `B` (keep both) / `N` (trash both) / `S` (swap for comparison only). `←`/`→` step through **every** photo, including ones already kept or trashed, and each pane shows its status. Zoom is synced between panes by default (link button) for comparing focus. The candidate filter picker (All/Loose/Moderate/Strict) controls how similar a candidate must be to surface.
@@ -85,7 +87,7 @@ Sources/PhotoTriage/
 ├── App/         entry point, global AppState, KeyBindings
 ├── Models/      ImageAsset, ImageFolder, SimilarityEngine, HashCache, ProgressStore, SentinelState
 ├── Views/       Gallery/ Preview/ Triage/ Shared/ Settings/
-├── Services/    CropService, EditHistory, ImagePipeline, ClippingAnalyzer, TrashService
+├── Services/    CropService, RAWDeveloper, EditHistory, ImagePipeline, ClippingAnalyzer, TrashService
 ├── Platform/    what differs between macOS and iPadOS: image/colour types, folder access, iCloud files
 └── Utilities/   DHash, ColorHistogram, Histogram, EXIFReader, FileExtensions
 iOS/             iPad asset catalog (icon, accent colour) and signing config
@@ -130,7 +132,7 @@ The scoring logic lives entirely in `Sources/PhotoTriage/Models/SimilarityEngine
 All destructive JPEG edits go through `Sources/PhotoTriage/Services/CropService.swift`, which owns the `.photo-triage-originals/` backup contract and the metadata-preserving `writeJPEG` path. New edit operations should:
 
 1. Call `backupURL(for:)` / rely on the existing backup-on-first-edit behavior — never write to a file that hasn't been backed up.
-2. Funnel the pixel output through `writeJPEG(_:to:metadataFrom:editNote:)` so EXIF/TIFF/GPS metadata and the creation-date fix-up are preserved automatically.
+2. Funnel the pixel output through `writeJPEG(_:to:metadataFrom:editNote:)` so EXIF/TIFF/GPS metadata and the creation-date fix-up are preserved automatically. If the edit should start from the RAW partner of a pair, take the `sourceURL` from `EditPlan.make` and develop it with `RAWDeveloper` (see `applyCrop`).
 3. Expose it from `AppState` through `performFileEdit(on:label:_:)` (see `rotate`/`applyEdit`/`restoreOriginal`) — that snapshots the file before and after for exact undo/redo and refreshes every cache and view of the photo.
 
 ### Add a new view/mode

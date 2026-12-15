@@ -41,6 +41,11 @@ struct CropMetadata: Codable {
     let cropHeight: CGFloat
     let rotation: Double
     let adjustments: ImageAdjustments?  // nil in sidecars written before adjustments were added
+    /// "raw" when the edit was developed from the RAW partner — the crop is then in the RAW's
+    /// pixel space, which can differ slightly from the camera JPEG's. nil = edited from the JPEG.
+    var source: String? = nil
+
+    var editedFromRAW: Bool { source == "raw" }
 }
 
 /// Represents a crop region
@@ -162,13 +167,18 @@ actor CropService {
 
     /// Apply crop, fine rotation, and tone adjustments to a JPEG image in a single pass.
     /// Pipeline: EXIF orientation → tone adjustments → fine rotation → crop.
+    ///
+    /// When `sourceURL` is a RAW file (the JPEG's partner), the pixels are developed from it by
+    /// `RAWDeveloper` — the adjustments then act on sensor data rather than the camera's 8-bit
+    /// JPEG — and the result replaces the JPEG at `url`. The RAW itself is never written to.
     /// - Parameters:
     ///   - url: Destination URL (always written here; original is backed up on first edit)
     ///   - cropRect: Crop region in image coordinates (display space after EXIF orientation)
     ///   - rotation: Fine rotation in degrees to apply before cropping (default 0)
     ///   - adjustments: Tone adjustments baked via CoreImage (default = identity)
-    ///   - sourceURL: If provided, load pixels from here instead of `url` (e.g. the backup/original
-    ///     when re-editing a previously-edited image). The backup of `url` is still created first.
+    ///   - sourceURL: If provided, load pixels from here instead of `url`: the RAW partner, or the
+    ///     backup/original when re-editing a previously-edited image. The backup of `url` is still
+    ///     created first.
     /// - Returns: URL of saved image (same as `url`; original is backed up)
     func applyCrop(to url: URL, cropRect: CropRect, rotation: Double = 0,
                    adjustments: ImageAdjustments = .init(), sourceURL: URL? = nil) async throws -> URL {
@@ -178,7 +188,21 @@ actor CropService {
         }
 
         // Backup the current file at `url` (no-op if backup already exists)
+        let hadBackup = FileManager.default.fileExists(atPath: backupURL(for: url).path)
         try backupOriginal(url: url)
+        do {
+            return try renderEdit(to: url, cropRect: cropRect, rotation: rotation,
+                                  adjustments: adjustments, sourceURL: sourceURL)
+        } catch {
+            // Nothing was written, so a backup made just for this attempt would only make an
+            // untouched photo look edited
+            if !hadBackup { try? FileManager.default.removeItem(at: backupURL(for: url)) }
+            throw error
+        }
+    }
+
+    private func renderEdit(to url: URL, cropRect: CropRect, rotation: Double,
+                            adjustments: ImageAdjustments, sourceURL: URL?) throws -> URL {
 
         // Load from sourceURL when re-editing from original, otherwise from url.
         // CGImageSourceCreateImageAtIndex gives native pixel dimensions (no DPI scaling), but
@@ -186,24 +210,37 @@ actor CropService {
         // (drawn in display space by CropOverlay, which applies the same transform) aligns
         // correctly with the pixel data written to disk.
         let loadURL = sourceURL ?? url
-        guard let source = CGImageSourceCreateWithURL(loadURL as CFURL, nil),
-              let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw CropError.loadFailed
-        }
-        let orientation = source.exifOrientation
-        var cgImage = raw.applyingExifOrientation(orientation) ?? raw
+        let fromRAW = loadURL.isRAW
+        var cgImage: CGImage
+        if fromRAW {
+            // Develop the RAW partner and tone it in one render; the output is already upright.
+            // It is written in the camera JPEG's own colour space so the pair stays consistent.
+            let space = RAWDeveloper.outputColorSpace(matching: backupURL(for: url))
+            guard let developed = RAWDeveloper.render(url: loadURL, adjustments: adjustments,
+                                                      colorSpace: space, cubeDimension: 64) else {
+                throw CropError.rawDevelopFailed
+            }
+            cgImage = developed
+        } else {
+            guard let source = CGImageSourceCreateWithURL(loadURL as CFURL, nil),
+                  let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw CropError.loadFailed
+            }
+            let orientation = source.exifOrientation
+            cgImage = raw.applyingExifOrientation(orientation) ?? raw
 
-        // Apply tone adjustments via CoreImage (before geometric operations). The tone math and
-        // the render both use the photo's own RGB space so wide-gamut (Adobe RGB / P3) files are
-        // not silently clipped to sRGB.
-        if !adjustments.isIdentity {
-            let space = cgImage.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
-                ?? CGColorSpace(name: CGColorSpace.sRGB)!
-            let adjusted = adjustments.applyingCI(to: CIImage(cgImage: cgImage), colorSpace: space,
-                                                  cubeDimension: 64)
-            if let rendered = CIContext.shared.createCGImage(adjusted, from: adjusted.extent,
-                                                             format: .RGBA8, colorSpace: space) {
-                cgImage = rendered
+            // Apply tone adjustments via CoreImage (before geometric operations). The tone math and
+            // the render both use the photo's own RGB space so wide-gamut (Adobe RGB / P3) files are
+            // not silently clipped to sRGB.
+            if !adjustments.isIdentity {
+                let space = cgImage.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+                    ?? CGColorSpace(name: CGColorSpace.sRGB)!
+                let adjusted = adjustments.applyingCI(to: CIImage(cgImage: cgImage), colorSpace: space,
+                                                      cubeDimension: 64)
+                if let rendered = CIContext.shared.createCGImage(adjusted, from: adjusted.extent,
+                                                                 format: .RGBA8, colorSpace: space) {
+                    cgImage = rendered
+                }
             }
         }
 
@@ -218,12 +255,14 @@ actor CropService {
             throw CropError.cropFailed
         }
 
-        try writeJPEG(croppedCGImage, to: url, metadataFrom: backupURL(for: url),
-                      editNote: editNote(cropRect: cropRect, rotation: rotation, adjustments: adjustments))
+        var note = editNote(cropRect: cropRect, rotation: rotation, adjustments: adjustments)
+        if fromRAW { note = "developed from \(loadURL.lastPathComponent), " + note }
+        try writeJPEG(croppedCGImage, to: url, metadataFrom: backupURL(for: url), editNote: note)
 
         let meta = CropMetadata(cropX: cropRect.x, cropY: cropRect.y,
                                 cropWidth: cropRect.width, cropHeight: cropRect.height,
-                                rotation: rotation, adjustments: adjustments)
+                                rotation: rotation, adjustments: adjustments,
+                                source: fromRAW ? "raw" : nil)
         if let data = try? JSONEncoder().encode(meta) {
             try? data.write(to: sidecarURL(for: url))
         }
@@ -413,6 +452,7 @@ extension CIContext {
 enum CropError: Error, LocalizedError {
     case rawNotSupported
     case loadFailed
+    case rawDevelopFailed
     case cropFailed
     case saveFailed
     case noBackup
@@ -423,6 +463,8 @@ enum CropError: Error, LocalizedError {
             return "Cropping is only supported for JPEG images. RAW files are kept pristine."
         case .loadFailed:
             return "Failed to load the image."
+        case .rawDevelopFailed:
+            return "The RAW file could not be developed."
         case .cropFailed:
             return "Failed to apply the crop."
         case .saveFailed:
