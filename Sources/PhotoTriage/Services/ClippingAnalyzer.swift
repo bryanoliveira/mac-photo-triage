@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import CoreGraphics
 import ImageIO
 
@@ -8,8 +8,8 @@ actor ClippingAnalyzer {
     static let shared = ClippingAnalyzer()
 
     struct ClippingMasks: @unchecked Sendable {
-        let highlights: NSImage  // red pixels where any channel >= highlightThreshold
-        let shadows: NSImage     // blue pixels where every channel <= shadowThreshold
+        let highlights: PlatformImage  // red pixels where any channel >= highlightThreshold
+        let shadows: PlatformImage     // blue pixels where every channel <= shadowThreshold
     }
 
     private var cache: [URL: ClippingMasks] = [:]
@@ -37,6 +37,7 @@ actor ClippingAnalyzer {
     static let shadowThreshold: UInt8 = 3
 
     private static func buildMasks(url: URL) -> ClippingMasks? {
+        guard CloudFiles.ensureLocal(url) else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
 
         // Decode at reduced resolution — avoids loading a full 45MP RAW into memory
@@ -94,10 +95,9 @@ actor ClippingAnalyzer {
             return nil
         }
 
-        let size = NSSize(width: w, height: h)
         return ClippingMasks(
-            highlights: NSImage(cgImage: hImg, size: size),
-            shadows: NSImage(cgImage: sImg, size: size)
+            highlights: PlatformImage.from(cgImage: hImg),
+            shadows: PlatformImage.from(cgImage: sImg)
         )
     }
 

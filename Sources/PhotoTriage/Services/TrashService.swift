@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import AppKit
+#endif
 
 /// Result of trash operation
 struct TrashResult: Equatable {
@@ -10,7 +12,7 @@ struct TrashResult: Equatable {
     var isSuccess: Bool { failedCount == 0 }
 }
 
-/// Service for moving trashed images to macOS Trash
+/// Service for moving trashed images to the system trash (macOS Trash / Files' Recently Deleted)
 @MainActor
 final class TrashService: ObservableObject {
     @Published private(set) var isExecuting = false
@@ -68,16 +70,15 @@ final class TrashService: ObservableObject {
         urls.append(contentsOf: asset.allFileURLs)
 
         // Add sentinel files
-        urls.append(contentsOf: asset.allSentinelURLs.filter {
-            FileManager.default.fileExists(atPath: $0.path)
-        })
+        urls.append(contentsOf: asset.allSentinelURLs.filter { CloudFiles.exists($0) })
 
-        // Move to trash using NSWorkspace
         for url in urls {
             try await recycleItem(at: url)
+            CloudFiles.forget(url)
         }
     }
 
+    #if os(macOS)
     /// Move item to macOS Trash
     private func recycleItem(at url: URL) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -90,6 +91,32 @@ final class TrashService: ObservableObject {
             }
         }
     }
+    #else
+    /// Name of the folder used when a storage location has no trash of its own
+    nonisolated static let fallbackTrashFolderName = "Photo Triage Trash"
+
+    /// Move item to the Files app's Recently Deleted. Storage that has no trash (some
+    /// third-party file providers, external drives) gets a visible "Photo Triage Trash"
+    /// folder next to the photos instead — files are never deleted outright.
+    private func recycleItem(at url: URL) async throws {
+        let target = CloudFiles.onDiskURL(for: url)
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            do {
+                try fm.trashItem(at: target, resultingItemURL: nil)
+            } catch {
+                let folder = url.deletingLastPathComponent()
+                    .appendingPathComponent(Self.fallbackTrashFolderName, isDirectory: true)
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                var destination = folder.appendingPathComponent(target.lastPathComponent)
+                if fm.fileExists(atPath: destination.path) {
+                    destination = folder.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(target.lastPathComponent)")
+                }
+                try fm.moveItem(at: target, to: destination)
+            }
+        }.value
+    }
+    #endif
 
     /// Count of images marked for trash
     func trashedCount(in folder: ImageFolder) -> Int {

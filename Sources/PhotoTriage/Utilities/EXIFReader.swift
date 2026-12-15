@@ -103,6 +103,8 @@ enum EXIFReader {
         var m = EXIFMetadata()
 
         m.filename = url.lastPathComponent
+        // Files in iCloud Drive may not be on the device yet (no-op on macOS)
+        guard CloudFiles.ensureLocal(url) else { return m }
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let size = attrs[.size] as? Int64 {
             m.fileSize = size

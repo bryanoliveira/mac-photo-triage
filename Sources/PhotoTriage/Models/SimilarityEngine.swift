@@ -89,7 +89,7 @@ final class SimilarityEngine: ObservableObject {
                 asset.imageSize = analysis?.imageSize
 
                 if asset.exifMetadata == nil {
-                    asset.exifMetadata = EXIFReader.read(from: asset.displayURL)
+                    asset.exifMetadata = await Self.readMetadata(asset.displayURL)
                 }
 
                 if let hash = hash {
@@ -233,9 +233,14 @@ extension SimilarityEngine {
     func loadMetadata(for folder: ImageFolder) async {
         for asset in folder.images {
             if asset.exifMetadata == nil {
-                asset.exifMetadata = EXIFReader.read(from: asset.displayURL)
+                asset.exifMetadata = await Self.readMetadata(asset.displayURL)
             }
         }
+    }
+
+    /// Read EXIF off the main actor — on iPadOS the file may first have to come down from iCloud.
+    fileprivate static func readMetadata(_ url: URL) async -> EXIFMetadata {
+        await Task.detached(priority: .utility) { EXIFReader.read(from: url) }.value
     }
 
     /// Check if all images have hashes computed

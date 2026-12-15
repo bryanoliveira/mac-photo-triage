@@ -9,12 +9,16 @@ struct PhotoTriageApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(appState)
+                #if os(macOS)
                 .frame(minWidth: 820, minHeight: 560)
+                #endif
                 .task {
                     await appState.reopenLastFolder()
                 }
         }
+        #if os(macOS)
         .windowStyle(.hiddenTitleBar)
+        #endif
         .commands {
             // File menu
             CommandGroup(replacing: .newItem) {
@@ -51,10 +55,12 @@ struct PhotoTriageApp: App {
 
             // View menu
             CommandGroup(replacing: .toolbar) {
+                // On iPadOS the single-letter keys are handled (and rebindable) through
+                // `focusedKeyboardHandler` only; a menu key command would shadow the user's binding.
                 Button("Gallery") {
                     appState.showGallery()
                 }
-                .keyboardShortcut("g", modifiers: [])
+                .desktopKeyboardShortcut("g")
                 .disabled(appState.folder == nil)
 
                 Button("Preview") {
@@ -62,13 +68,13 @@ struct PhotoTriageApp: App {
                         appState.showPreview(for: asset)
                     }
                 }
-                .keyboardShortcut("p", modifiers: [])
+                .desktopKeyboardShortcut("p")
                 .disabled(appState.selectedAsset == nil)
 
                 Button("Triage") {
                     appState.showTriage()
                 }
-                .keyboardShortcut("t", modifiers: [])
+                .desktopKeyboardShortcut("t")
                 .disabled(appState.folder == nil)
 
                 Divider()
@@ -79,17 +85,27 @@ struct PhotoTriageApp: App {
                 Toggle("Detail Panel", isOn: $appState.showDetailPanel)
                 Toggle("Sync Zoom in Triage", isOn: $appState.syncTriageZoom)
                 Divider()
+                #if os(iOS)
+                Button("Keyboard Shortcuts…") {
+                    appState.showShortcutSettings = true
+                }
+                .keyboardShortcut(",", modifiers: .command)
+                Divider()
+                #endif
             }
         }
 
+        #if os(macOS)
         // Settings window
         Settings {
             ShortcutSettings()
                 .environmentObject(appState)
         }
+        #endif
     }
 
     private func openFolderDialog() {
+        #if os(macOS)
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -101,6 +117,23 @@ struct PhotoTriageApp: App {
                 await appState.openFolder(url)
             }
         }
+        #else
+        // The Files browser, presented by GalleryView's fileImporter
+        appState.showGallery()
+        appState.showFolderPicker = true
+        #endif
+    }
+}
+
+private extension View {
+    /// A bare-key menu shortcut on macOS; no shortcut on iPadOS.
+    @ViewBuilder
+    func desktopKeyboardShortcut(_ key: KeyEquivalent) -> some View {
+        #if os(macOS)
+        keyboardShortcut(key, modifiers: [])
+        #else
+        self
+        #endif
     }
 }
 
@@ -166,8 +199,18 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
+            #if os(macOS)
             Text("\(appState.trashedCount) photo(s) marked for trash — and their RAW/JPEG partners — will be moved to the macOS Trash. You can still recover them from the Trash until you empty it.")
+            #else
+            Text("\(appState.trashedCount) photo(s) marked for trash — and their RAW/JPEG partners — will be moved to Recently Deleted in the Files app, where they can be recovered for 30 days. Storage without a trash gets a “\(TrashService.fallbackTrashFolderName)” folder next to the photos instead.")
+            #endif
         }
+        #if os(iOS)
+        .sheet(isPresented: $appState.showShortcutSettings) {
+            ShortcutSettings()
+                .environmentObject(appState)
+        }
+        #endif
     }
 }
 

@@ -14,6 +14,7 @@ enum ColorHistogram {
 
     /// Compute color histogram and image dimensions from a URL using a small thumbnail.
     static func analyze(from url: URL) -> Analysis? {
+        guard CloudFiles.ensureLocal(url) else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
 
         // Read pixel dimensions without decoding (very fast)

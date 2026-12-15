@@ -69,6 +69,8 @@ struct ComparisonPane: View {
             Text(side.label)
                 .font(.caption.bold())
                 .foregroundColor(.white)
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(side.color.opacity(0.85), in: RoundedRectangle(cornerRadius: 5))
@@ -77,9 +79,15 @@ struct ComparisonPane: View {
                 .animation(.easeInOut(duration: 0.15), value: asset.triageState)
 
             if let info = candidateInfo {
-                Text("\(Int(((1 - info.score) * 100).rounded()))% match")
+                // Narrow panes (iPad portrait, split view) drop the word rather than wrap
+                let percent = "\(Int(((1 - info.score) * 100).rounded()))%"
+                ViewThatFits(in: .horizontal) {
+                    Text("\(percent) match").fixedSize()
+                    Text(percent).fixedSize()
+                }
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundColor(.white)
+                    .lineLimit(1)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 5))

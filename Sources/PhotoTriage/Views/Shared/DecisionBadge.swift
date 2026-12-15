@@ -49,6 +49,8 @@ struct DecisionBadge: View {
                 Label(state.label.uppercased(), systemImage: state.systemImage)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(state == .unreviewed ? AnyShapeStyle(.black.opacity(0.45)) : AnyShapeStyle(state.color.opacity(0.9)),

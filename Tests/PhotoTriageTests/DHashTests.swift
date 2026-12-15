@@ -1,4 +1,11 @@
 import XCTest
+#if os(macOS)
+import AppKit
+private typealias TestColor = NSColor
+#else
+import UIKit
+private typealias TestColor = UIColor
+#endif
 @testable import PhotoTriage
 
 final class DHashTests: XCTestCase {
@@ -72,12 +79,21 @@ final class DHashTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func createTestImage(width: Int, height: Int, color: NSColor) -> NSImage {
+    private func createTestImage(width: Int, height: Int, color: TestColor) -> PlatformImage {
+        #if os(macOS)
         let image = NSImage(size: NSSize(width: width, height: height))
         image.lockFocus()
         color.setFill()
         NSRect(x: 0, y: 0, width: width, height: height).fill()
         image.unlockFocus()
         return image
+        #else
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { ctx in
+            color.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        #endif
     }
 }

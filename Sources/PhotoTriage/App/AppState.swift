@@ -140,6 +140,12 @@ final class AppState: ObservableObject {
     /// Whether the "Empty Trash?" confirmation is showing
     @Published var showEmptyTrashConfirmation = false
 
+    /// Whether the folder picker is showing (the Files browser on iPadOS)
+    @Published var showFolderPicker = false
+
+    /// Whether the keyboard-shortcut settings sheet is showing (iPadOS; macOS uses the Settings window)
+    @Published var showShortcutSettings = false
+
     /// Whether to show resume prompt
     @Published var showResumePrompt: Bool = false
 
@@ -192,7 +198,7 @@ final class AppState: ObservableObject {
         if defaults.object(forKey: "syncTriageZoom") != nil {
             syncTriageZoom = defaults.bool(forKey: "syncTriageZoom")
         }
-        // Resolve the screen-size decode tier on the main thread (it reads NSScreen)
+        // Resolve the screen-size decode tier on the main thread (it reads the screen list)
         _ = ImagePipeline.screenMaxPixel
         setupBindings()
     }
@@ -203,6 +209,13 @@ final class AppState: ObservableObject {
     func openFolder(_ url: URL) async {
         isLoading = true
         errorMessage = nil
+
+        // On iPadOS the picked folder is security-scoped: access must be claimed before reading
+        guard FolderAccess.begin(url) else {
+            errorMessage = ImageFolderError.accessDenied.localizedDescription
+            isLoading = false
+            return
+        }
 
         do {
             // Initialize progress store
@@ -228,7 +241,7 @@ final class AppState: ObservableObject {
             previewAsset = nil
             triageFinished = false
             currentView = .gallery
-            UserDefaults.standard.set(url.path, forKey: "lastFolderPath")
+            FolderAccess.remember(url)
 
             // Check for saved progress (only meaningful if there are images to resume into)
             if !newFolder.images.isEmpty,
@@ -244,6 +257,8 @@ final class AppState: ObservableObject {
             analysisTask?.cancel()
             analysisTask = Task {
                 await similarityEngine.loadMetadata(for: newFolder)
+                // Capture dates that arrived late (photos still downloading from iCloud) change the order
+                objectWillChange.send()
                 await similarityEngine.computeHashes(for: newFolder)
                 if currentView == .triage, triageCandidate == nil { updateCandidates() }
             }
@@ -261,10 +276,8 @@ final class AppState: ObservableObject {
 
     /// Re-open the most recently used folder, if it still exists
     func reopenLastFolder() async {
-        guard folder == nil,
-              let path = UserDefaults.standard.string(forKey: "lastFolderPath"),
-              FileManager.default.fileExists(atPath: path) else { return }
-        await openFolder(URL(fileURLWithPath: path))
+        guard folder == nil, let url = FolderAccess.lastFolder() else { return }
+        await openFolder(url)
     }
 
     /// Resume from saved progress
@@ -651,7 +664,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Move all .trash-marked images in the current folder to macOS Trash
+    /// Move all .trash-marked images in the current folder to the system trash
     func emptyTrash() {
         guard let folder = folder else { return }
         Task {
@@ -659,7 +672,7 @@ final class AppState: ObservableObject {
             if !result.isSuccess {
                 errorMessage = "Failed to trash some files: \(result.errors.joined(separator: ", "))"
             } else if result.trashedCount > 0 {
-                showToast("Moved \(result.trashedCount) photo\(result.trashedCount == 1 ? "" : "s") to the Trash")
+                showToast("Moved \(result.trashedCount) photo\(result.trashedCount == 1 ? "" : "s") to \(Platform.isTouch ? Platform.systemTrashName : "the Trash")")
             }
             // Rescan so removed files disappear from the images list
             await folder.scan()

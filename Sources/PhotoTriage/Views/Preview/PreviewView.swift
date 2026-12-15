@@ -57,7 +57,10 @@ struct PreviewView: View {
                             showClippingWarnings: appState.showClippingWarnings,
                             reloadToken: appState.cropVersion,
                             request: zoomRequest,
-                            onZoomPercentChange: { zoomPercent = $0 }
+                            onZoomPercentChange: { zoomPercent = $0 },
+                            onSwipe: { direction in
+                                if direction > 0 { appState.nextPreviewImage() } else { appState.previousPreviewImage() }
+                            }
                         )
                         .overlay {
                             if appState.showGuidingGrid { GuidingGridOverlay() }
@@ -315,7 +318,7 @@ struct PreviewToolbar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color.windowBackground)
     }
 
     private func row(compact: Bool) -> some View {
@@ -410,7 +413,7 @@ struct PreviewNavigationBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color.windowBackground)
     }
 
     private func row(showName: Bool) -> some View {
@@ -472,7 +475,7 @@ struct DecisionControl: View {
             segment(.unreviewed, title: "Undecided", icon: "minus", help: "Clear decision (U)")
             segment(.trashed, title: "Trash", icon: "trash", help: "Mark for trash (⌫)")
         }
-        .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .background(Color.controlBackground, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.12)))
     }
 
@@ -521,7 +524,7 @@ struct ZoomControls: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Space: fit · Z: 100% · double-click to toggle")
+            .help("Space: fit · Z: 100% · \(Platform.doubleClick.lowercased()) to toggle")
             Button { zoomRequest.send(.zoomIn) } label: { Image(systemName: "plus.magnifyingglass") }
                 .buttonStyle(.borderless)
                 .help("Zoom in (+)")

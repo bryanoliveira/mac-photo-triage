@@ -1,5 +1,7 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 
 /// Zoom/pan state. `scale` is relative to fit-to-window (1 = fit).
 struct ZoomState: Equatable {
@@ -37,12 +39,16 @@ struct ZoomableImageView: View {
     var request: ZoomRequest = ZoomRequest()
     /// Receives the zoom level as a percentage of actual pixels (nil while unknown)
     var onZoomPercentChange: ((Int?) -> Void)? = nil
+    /// Touch only: called with +1 / −1 when the user swipes to the next / previous photo while
+    /// the image is fitted to the window (when zoomed in, dragging pans instead).
+    var onSwipe: ((Int) -> Void)? = nil
 
     @State private var zoom = ZoomState.fit
 
     var body: some View {
         ZoomableImageCore(url: url, reloadToken: reloadToken, showClippingWarnings: showClippingWarnings,
-                          zoom: $zoom, request: request, onZoomPercentChange: onZoomPercentChange)
+                          zoom: $zoom, request: request, onZoomPercentChange: onZoomPercentChange,
+                          onSwipe: onSwipe)
     }
 }
 
@@ -72,10 +78,11 @@ struct ZoomableImageCore: View {
     @Binding var zoom: ZoomState
     let request: ZoomRequest
     let onZoomPercentChange: ((Int?) -> Void)?
+    var onSwipe: ((Int) -> Void)? = nil
 
     @Environment(\.displayScale) private var displayScale
 
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
     @State private var isFullRes = false
     @State private var pixelSize: CGSize?
     @State private var loadFailed = false
@@ -90,7 +97,7 @@ struct ZoomableImageCore: View {
             ZStack {
                 if let image {
                     ZStack {
-                        Image(nsImage: image)
+                        Image(platformImage: image)
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
@@ -125,11 +132,13 @@ struct ZoomableImageCore: View {
                     toggleZoom(around: location, container: geometry.size)
                 }
             }
+            #if os(macOS)
             .background(
                 ScrollWheelMonitor { event, location in
                     handleScroll(event, at: location, container: geometry.size)
                 }
             )
+            #endif
             .onAppear { containerSize = geometry.size }
             .onChange(of: geometry.size) { _, size in
                 containerSize = size
@@ -240,7 +249,15 @@ struct ZoomableImageCore: View {
                                       height: start.offset.height + value.translation.height)
                 zoom.offset = clamped(proposed, scale: zoom.scale, container: containerSize)
             }
-            .onEnded { _ in gestureStart = nil }
+            .onEnded { value in
+                let wasPanning = gestureStart != nil
+                gestureStart = nil
+                // Touch: a mostly-horizontal flick on a fitted photo steps to the neighbour
+                if Platform.isTouch, !wasPanning, zoom.isFit, let onSwipe {
+                    let dx = value.translation.width, dy = value.translation.height
+                    if abs(dx) > 60, abs(dx) > abs(dy) * 1.5 { onSwipe(dx < 0 ? 1 : -1) }
+                }
+            }
     }
 
     private func magnifyGesture(container: CGSize) -> some Gesture {
@@ -254,6 +271,7 @@ struct ZoomableImageCore: View {
             .onEnded { _ in gestureStart = nil }
     }
 
+    #if os(macOS)
     /// Mouse wheel (or ⌘ + trackpad scroll) zooms around the pointer; plain trackpad scrolling
     /// pans while zoomed in. Returns true when the event was consumed.
     private func handleScroll(_ event: NSEvent, at location: CGPoint, container: CGSize) -> Bool {
@@ -271,6 +289,7 @@ struct ZoomableImageCore: View {
         setScale(zoom.scale * factor, around: location, container: container)
         return true
     }
+    #endif
 
     // MARK: - Loading
 
@@ -306,6 +325,8 @@ struct ZoomableImageCore: View {
         isFullRes = true
     }
 }
+
+#if os(macOS)
 
 // MARK: - Scroll wheel monitor
 
@@ -352,3 +373,5 @@ struct ScrollWheelMonitor: NSViewRepresentable {
         deinit { remove() }
     }
 }
+
+#endif

@@ -48,7 +48,7 @@ final class ImageFolder: ObservableObject {
 
     /// Database path for this folder
     var databaseURL: URL {
-        folderURL.appendingPathComponent(".photo-triage.db")
+        AppPaths.databaseURL(forFolder: folderURL)
     }
 
     /// Thumbnail cache directory
@@ -150,11 +150,12 @@ final class ImageFolder: ObservableObject {
         }
 
         // Get all files in folder
-        let contents = try fileManager.contentsOfDirectory(
+        // (on iPadOS the listing also surfaces photos that are in iCloud but not downloaded yet)
+        let contents = CloudFiles.resolvingPlaceholders(try fileManager.contentsOfDirectory(
             at: folderURL,
             includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        )
+            options: CloudFiles.directoryListingOptions
+        ))
 
         // Filter to supported image files
         let imageFiles = contents.filter { $0.isSupportedImage }
@@ -184,11 +185,14 @@ final class ImageFolder: ObservableObject {
         // Read EXIF up front (metadata only — no pixel decode) so capture-time sorting is
         // correct from the first frame instead of reshuffling once background loading finishes.
         let urls = assets.map(\.displayURL)
-        let metadata = await Task.detached(priority: .userInitiated) { () -> [EXIFMetadata] in
+        // Photos still in iCloud are skipped here (reading them would download the whole folder
+        // before it opens); their metadata is filled in by the background analysis instead.
+        let metadata = await Task.detached(priority: .userInitiated) { () -> [EXIFMetadata?] in
             // Each iteration writes only its own slot, so concurrent access is safe
-            nonisolated(unsafe) var results = [EXIFMetadata](repeating: EXIFMetadata(), count: urls.count)
+            nonisolated(unsafe) var results = [EXIFMetadata?](repeating: nil, count: urls.count)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: urls.count) { i in
+                guard CloudFiles.isLocal(urls[i]) else { return }
                 let meta = EXIFReader.read(from: urls[i])
                 lock.withLock { results[i] = meta }
             }

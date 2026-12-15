@@ -1,5 +1,4 @@
 import Foundation
-import AppKit
 import CoreImage
 import CoreGraphics
 import ImageIO

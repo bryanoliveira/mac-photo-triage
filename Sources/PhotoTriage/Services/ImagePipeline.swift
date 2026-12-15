@@ -1,5 +1,5 @@
 import Foundation
-import AppKit
+import CoreGraphics
 import ImageIO
 
 /// Decodes images off the main thread (EXIF orientation applied) and keeps recently used
@@ -31,40 +31,39 @@ final class ImagePipeline: @unchecked Sendable {
 
     /// Long-edge pixel size for the screen tier: the main screen's size in pixels, clamped.
     static let screenMaxPixel: Int = {
-        let screens = NSScreen.screens
-        let longest = screens.map { max($0.frame.width, $0.frame.height) * $0.backingScaleFactor }.max() ?? 2560
+        let longest = Platform.longestScreenEdgeInPixels ?? 2560
         return Int(min(max(longest, 2048), 5120))
     }()
 
-    private let thumbnails = NSCache<NSString, NSImage>()
-    private let large = NSCache<NSString, NSImage>()
+    private let thumbnails = NSCache<NSString, PlatformImage>()
+    private let large = NSCache<NSString, PlatformImage>()
     private let lock = NSLock()
     private var versions: [URL: Int] = [:]
-    private var inflight: [String: Task<NSImage?, Never>] = [:]
+    private var inflight: [String: Task<PlatformImage?, Never>] = [:]
     private var pixelSizes: [URL: CGSize] = [:]
 
     init() {
-        thumbnails.totalCostLimit = 256 * 1024 * 1024
-        large.totalCostLimit = 900 * 1024 * 1024
+        thumbnails.totalCostLimit = Platform.thumbnailCacheLimit
+        large.totalCostLimit = Platform.largeImageCacheLimit
     }
 
     // MARK: - Public API
 
     /// Synchronously return a cached image, if present (used to avoid a loading flash).
-    func cachedImage(for url: URL, tier: Tier) -> NSImage? {
+    func cachedImage(for url: URL, tier: Tier) -> PlatformImage? {
         let key = cacheKey(url, tier)
         return cache(for: tier).object(forKey: key as NSString)
     }
 
     /// Load (or fetch from cache) the image for `url` at `tier`. Concurrent requests for the
     /// same image share a single decode.
-    func image(for url: URL, tier: Tier) async -> NSImage? {
+    func image(for url: URL, tier: Tier) async -> PlatformImage? {
         let key = cacheKey(url, tier)
         if let hit = cache(for: tier).object(forKey: key as NSString) { return hit }
 
-        let task: Task<NSImage?, Never> = lock.withLock {
+        let task: Task<PlatformImage?, Never> = lock.withLock {
             if let existing = inflight[key] { return existing }
-            let t = Task.detached(priority: tier == .full ? .userInitiated : .utility) { [weak self] () -> NSImage? in
+            let t = Task.detached(priority: tier == .full ? .userInitiated : .utility) { [weak self] () -> PlatformImage? in
                 guard let self else { return nil }
                 let decoded = Self.decode(url: url, maxPixel: tier.maxPixel)
                 if let img = decoded {
@@ -112,7 +111,9 @@ final class ImagePipeline: @unchecked Sendable {
 
     /// Decode `url` with EXIF orientation applied, downsampled so the long edge ≤ `maxPixel`
     /// (nil = native resolution). Forces an immediate decode so drawing never blocks.
-    static func decode(url: URL, maxPixel: Int?) -> NSImage? {
+    static func decode(url: URL, maxPixel: Int?) -> PlatformImage? {
+        // Files in iCloud Drive may not be on the device yet (no-op on macOS)
+        guard CloudFiles.ensureLocal(url) else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let native = orientedPixelSize(source: source)
         let nativeLong = native.map { Int(max($0.width, $0.height)) }
@@ -127,10 +128,11 @@ final class ImagePipeline: @unchecked Sendable {
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return nil
         }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        return PlatformImage.from(cgImage: cg)
     }
 
     static func orientedPixelSize(url: URL) -> CGSize? {
+        guard CloudFiles.ensureLocal(url) else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return orientedPixelSize(source: source)
     }
@@ -147,7 +149,7 @@ final class ImagePipeline: @unchecked Sendable {
 
     // MARK: - Private
 
-    private func cache(for tier: Tier) -> NSCache<NSString, NSImage> {
+    private func cache(for tier: Tier) -> NSCache<NSString, PlatformImage> {
         tier == .thumbnail ? thumbnails : large
     }
 

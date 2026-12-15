@@ -3,14 +3,14 @@
 ## Technology Stack
 
 - **Language**: Swift 5.9+
-- **UI Framework**: SwiftUI (primary) + AppKit interop for image manipulation and event handling
-- **Image handling**: ImageIO (decode, thumbnail generation, pixel dimensions), CGImage / CGContext (crop, rotation, clipping analysis), CoreImage (`CIColorCubeWithColorSpace` for tone/colour adjustments), NSImage (display)
+- **UI Framework**: SwiftUI (primary) + AppKit (macOS) / UIKit (iPadOS) interop for event handling
+- **Image handling**: ImageIO (decode, thumbnail generation, pixel dimensions), CGImage / CGContext (crop, rotation, clipping analysis), CoreImage (`CIColorCubeWithColorSpace` for tone/colour adjustments), `PlatformImage` = NSImage / UIImage (display)
 - **Hashing**: vImage (resize for dHash) + custom dHash implementation; CoreGraphics for color histogram
 - **Database**: SQLite via GRDB.swift (hash cache + progress state)
-- **File operations**: FileManager + NSWorkspace (macOS Trash)
-- **Minimum deployment**: macOS 14.0 (Sonoma)
-- **Build system**: Swift Package Manager (`build.sh`, `test.sh`, `make-app.sh`)
-- **Testing**: XCTest (unit, 150 tests); XCUITest stubs present (not yet exercised)
+- **File operations**: FileManager + NSWorkspace (macOS Trash) / `FileManager.trashItem` (iPadOS Recently Deleted)
+- **Minimum deployment**: macOS 14.0 (Sonoma); iPadOS 17.0
+- **Build system**: Swift Package Manager for the Mac app (`build.sh`, `test.sh`, `make-app.sh`); an XcodeGen-generated Xcode project for the iPad app (`project.yml`, `make-ipad.sh`)
+- **Testing**: XCTest (unit, 150 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
 
 ## Project Structure
 
@@ -19,6 +19,9 @@ photo-triage/
 ├── build.sh                          # swift build -c release
 ├── make-app.sh                       # Build + assemble signed .app bundle
 ├── test.sh                           # swift test
+├── make-ipad.sh                      # iPad: xcodegen + xcodebuild (build / open / test)
+├── project.yml                       # iPad: XcodeGen spec (app + unit-test target); the .xcodeproj is not checked in
+├── iOS/                              # iPad: asset catalog (AppIcon, AccentColor), Config.xcconfig (+ git-ignored Local.xcconfig)
 ├── Package.swift                     # SPM manifest (depends on GRDB.swift 6.24+)
 ├── Sources/PhotoTriage/
 │   ├── App/
@@ -52,7 +55,7 @@ photo-triage/
 │   │   │   ├── GuidingGridOverlay.swift   # Rule-of-thirds grid + center crosshair
 │   │   │   ├── EXIFOverlay.swift          # Metadata badge overlay with position control
 │   │   │   ├── FavoriteButton.swift       # Star toggle, thumbnail badges (one per corner), RAW badge
-│   │   │   └── KeyboardHandler.swift      # NSEvent local monitor → KeyAction dispatch; KeyEventMatcher (pure)
+│   │   │   └── KeyboardHandler.swift      # NSEvent monitor (macOS) / UIPress responder (iPadOS) → KeyStroke → KeyAction; KeyEventMatcher (pure)
 │   │   └── Settings/
 │   │       └── ShortcutSettings.swift    # Preferences: rebind keys table, reset to defaults
 │   ├── Services/
@@ -60,7 +63,11 @@ photo-triage/
 │   │   ├── EditHistory.swift         # EditSnapshot capture/restore — exact undo/redo for file edits
 │   │   ├── ImagePipeline.swift       # Off-main decoding, thumbnail/screen/full tiers, NSCache, prefetch, invalidation
 │   │   ├── ClippingAnalyzer.swift    # Actor: red/blue clipping masks from a URL (cached) or an in-memory CGImage
-│   │   └── TrashService.swift        # Move files to macOS Trash via NSWorkspace.shared.recycle
+│   │   └── TrashService.swift        # Move files to the system trash (NSWorkspace.recycle / FileManager.trashItem)
+│   ├── Platform/
+│   │   ├── Platform.swift            # PlatformImage, Image(platformImage:), system colours, Platform.isTouch, cache budgets
+│   │   ├── FolderAccess.swift        # Security-scoped folder access + remembered-folder bookmark; AppPaths (per-folder DB location)
+│   │   └── CloudFiles.swift          # iCloud placeholders / dataless files: list, download on demand, existence checks
 │   └── Utilities/
 │       ├── DHash.swift               # Perceptual hash: 17×16 grayscale → 256-bit, Hamming distance
 │       ├── ColorHistogram.swift      # 16-bucket RGB signature from 64px thumbnail (similarity); L1 distance
@@ -456,13 +463,39 @@ JPEG sentinel is source of truth for a pair. RAW sentinels are mirrored automati
 
 Both triage panes share `AppState.showClippingWarnings`, so the toggle affects both simultaneously.
 
+## Platforms (macOS + iPadOS)
+
+Both apps compile the same `Sources/PhotoTriage` tree. Models, services, the similarity engine, tone mapping, crop maths and nearly every view are platform-neutral; what differs sits behind `#if os(macOS)` and is concentrated in `Platform/`:
+
+| Concern | macOS | iPadOS |
+|---------|-------|--------|
+| Display image type | `NSImage` | `UIImage` (both via `PlatformImage`, `Image(platformImage:)`, `PlatformImage.from(cgImage:)`) |
+| Choosing a folder | `NSOpenPanel` | SwiftUI `.fileImporter(allowedContentTypes: [.folder])` — the Files picker, driven by `AppState.showFolderPicker` |
+| Folder permission | none needed (not sandboxed) | `FolderAccess.begin` holds `startAccessingSecurityScopedResource` for the open folder and releases the previous one |
+| Remembered folder | path in UserDefaults | bookmark data in UserDefaults (`FolderAccess.remember` / `lastFolder`), refreshed when stale |
+| Hash cache + progress DB | `<folder>/.photo-triage.db` | `Application Support/FolderDatabases/<hash of folder path>.db` (`AppPaths.databaseURL(forFolder:)`) — keeps a constantly-changing SQLite file (and its WAL) out of iCloud Drive and off read-only providers |
+| Sentinels + backups | in the photo folder | in the photo folder (identical, so decisions sync with the files) |
+| Empty Trash | `NSWorkspace.recycle` | `FileManager.trashItem`; if the volume has no trash, move into `Photo Triage Trash/` beside the photos |
+| Keyboard | `NSEvent` local monitor | first-responder `UIView` overriding `pressesBegan/Ended` |
+| Settings | `Settings` scene (⌘,) | `ShortcutSettings` in a sheet |
+| Reveal a file | Show in Finder | `ShareLink` |
+| Scroll-wheel zoom, resize cursors, window sizing | yes | not applicable (pinch, drag, double-tap) |
+
+**iCloud (`CloudFiles`)** — a folder in iCloud Drive can contain files whose contents are not on the device. They appear either as *dataless* files under their real name or, on older systems, as hidden `.NAME.icloud` placeholders. `CloudFiles.resolvingPlaceholders` maps placeholders back to logical URLs when the folder is listed, so pairing and sentinel detection see the real names. Anything that reads pixels or metadata (`ImagePipeline.decode`, `DHash`, `ColorHistogram`, `EXIFReader`, `ClippingAnalyzer`) first calls `CloudFiles.ensureLocal`, which starts the download and blocks — always off the main thread — in a coordinated read until the file is present. The folder scan does **not** download: EXIF is read up front only for files already on the device, and filled in later for the rest. On macOS every `CloudFiles` call is a pass-through.
+
+**Touch** — `Platform.isTouch` switches a few sizes and affordances rather than whole layouts: crop handles are 20 pt with a 48 pt grab area and the photo is inset 24 pt while editing so handles stay clear of the screen edges; the triage divider has a wider grab area; Preview accepts a horizontal flick (when zoomed to fit) to step photos; the triage-complete card dismisses on a tap outside it. Toolbars already collapse through `ViewThatFits`, which is what makes portrait and Split View work.
+
+**Hardware keyboard** — on iPadOS `KeyMonitorUIView` becomes first responder while its view is on screen and converts each `UIKey` to the shared `KeyStroke` (character, macOS virtual key code for special keys, modifiers), so `KeyEventMatcher` and the user's `KeyBindings` are the same code on both platforms. It stands down while a sheet or alert is presented or a text field is editing. `HoldKeyMonitor` (hold backtick to preview the original while editing) reads key up/down from the same responder.
+
+The generated Xcode project also builds the unit tests against the iPad app (`PhotoTriage-iPadTests`, hosted in the app), so `./make-ipad.sh test` runs the same suite as `swift test`.
+
 ## Keyboard Handling
 
-Key events are intercepted via `NSEvent.addLocalMonitorForEvents(matching: .keyDown)` installed by a `NSViewRepresentable` inside a `.background` modifier. Local monitors fire before the responder chain — returning `nil` consumes the event (no system beep).
+On macOS, key events are intercepted via `NSEvent.addLocalMonitorForEvents(matching: .keyDown)` installed by a `NSViewRepresentable` inside a `.background` modifier. Local monitors fire before the responder chain — returning `nil` consumes the event (no system beep).
 
 The monitor is installed when the view enters a window and removed when it leaves. Only the active view (gallery / preview / triage) handles keys at any time.
 
-`focusedKeyboardHandler { action in Bool }` is a `ViewModifier` that translates raw `NSEvent` into typed `KeyAction` values using the user's `KeyBindings`. The monitor ignores events for other windows (Settings) and while a text field is first responder.
+`focusedKeyboardHandler { action in Bool }` is a `ViewModifier` that translates a `KeyStroke` (built from an `NSEvent` on macOS, a `UIKey` on iPadOS) into typed `KeyAction` values using the user's `KeyBindings`. The monitor ignores events for other windows (Settings) and while a text field is first responder.
 
 Matching lives in the pure `KeyEventMatcher.matches(_:key:keyCode:modifiers:)`: special keys match by key code; single-symbol bindings without an explicit Shift ignore Shift, and "+" also accepts "=" (so the zoom/grid shortcut works on layouts where "+" needs Shift — previously it never fired). Views reuse actions by context: e.g. `.applyCrop` (Return) opens Preview in the gallery, `.gridIncrease` (+) zooms in Preview/Triage.
 
@@ -521,6 +554,11 @@ swift build -c release     # → .build/release/PhotoTriage
 
 # Unit tests (150 tests as of current build)
 swift test
+
+# iPad app (needs full Xcode + XcodeGen)
+./make-ipad.sh             # generate PhotoTriage.xcodeproj, build for the iPad simulator
+./make-ipad.sh open        # open the generated project in Xcode
+./make-ipad.sh test        # same unit tests, in an iPad simulator
 ```
 
-All builds use Swift Package Manager. There is no `.xcodeproj`.
+The Mac app builds with Swift Package Manager alone. The iPad app needs an app bundle, asset catalog and signing, so it uses an Xcode project — generated from `project.yml` by XcodeGen and git-ignored, so there is still no hand-maintained `.xcodeproj`.

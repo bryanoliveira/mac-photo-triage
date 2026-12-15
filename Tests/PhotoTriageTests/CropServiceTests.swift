@@ -1,5 +1,7 @@
 import XCTest
+#if os(macOS)
 import AppKit
+#endif
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
@@ -43,7 +45,7 @@ final class CropServiceTests: XCTestCase {
         for row in 0..<4 {
             for col in 0..<4 {
                 let isWhite = (row + col) % 2 == 0
-                ctx.setFillColor(isWhite ? CGColor.white : CGColor.black)
+                ctx.setFillColor(gray: isWhite ? 1 : 0, alpha: 1)
                 ctx.fill(CGRect(x: col * tileSize, y: row * tileSize,
                                 width: tileSize, height: tileSize))
             }
@@ -51,13 +53,14 @@ final class CropServiceTests: XCTestCase {
 
         guard let cgImage = ctx.makeImage() else { throw TestError.contextFailed }
 
+        let url = tempDir.appendingPathComponent(name)
+        #if os(macOS)
         // Embed the specified DPI so NSImage.size will be different from pixel size
         let pointWidth = CGFloat(pixelWidth) * 72.0 / dpi
         let pointHeight = CGFloat(pixelHeight) * 72.0 / dpi
         let nsImage = NSImage(cgImage: cgImage,
                               size: NSSize(width: pointWidth, height: pointHeight))
 
-        let url = tempDir.appendingPathComponent(name)
         guard let tiff = nsImage.tiffRepresentation,
               let bmp = NSBitmapImageRep(data: tiff),
               let jpeg = bmp.representation(using: .jpeg,
@@ -65,6 +68,16 @@ final class CropServiceTests: XCTestCase {
             throw TestError.saveFailed
         }
         try jpeg.write(to: url)
+        #else
+        // Same file on iPadOS, written through ImageIO with the DPI in its metadata
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw TestError.saveFailed
+        }
+        let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.95,
+                                      kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
+        CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw TestError.saveFailed }
+        #endif
         return url
     }
 

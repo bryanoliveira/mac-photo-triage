@@ -20,8 +20,23 @@ struct ShortcutSettings: View {
                     appState.keyBindings.resetToDefaults()
                 }
                 .buttonStyle(.bordered)
+
+                #if os(iOS)
+                Button("Done") { appState.showShortcutSettings = false }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                #endif
             }
             .padding()
+
+            #if os(iOS)
+            Text("Shortcuts work whenever a hardware keyboard is connected. Tap Edit, then press the new keys.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.bottom, 10)
+            #endif
 
             Divider()
 
@@ -45,7 +60,9 @@ struct ShortcutSettings: View {
                 }
             }
         }
+        #if os(macOS)
         .frame(minWidth: 500, minHeight: 400)
+        #endif
     }
 
     private var categories: [String] {
@@ -95,7 +112,7 @@ struct ShortcutRow: View {
                 .font(.system(.body, design: .monospaced))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Color(NSColor.controlBackgroundColor))
+                .background(Color.controlBackground)
                 .cornerRadius(4)
 
             Button("Edit") {
@@ -127,6 +144,8 @@ struct ShortcutRow: View {
         }
     }
 }
+
+#if os(macOS)
 
 /// Field that captures key presses
 struct KeyCaptureField: NSViewRepresentable {
@@ -218,3 +237,78 @@ class KeyCaptureNSTextField: NSTextField {
         true
     }
 }
+
+#else
+
+/// Field that captures hardware-keyboard presses: tap it, then press the new shortcut.
+struct KeyCaptureField: UIViewRepresentable {
+    @Binding var capturedKey: String
+    @Binding var capturedModifiers: [String]
+
+    func makeUIView(context: Context) -> KeyCaptureUIView {
+        let view = KeyCaptureUIView()
+        view.onKeyCapture = { key, modifiers in
+            capturedKey = key
+            capturedModifiers = modifiers
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: KeyCaptureUIView, context: Context) {
+        uiView.label.text = KeyBinding(action: .undo, key: capturedKey, modifiers: capturedModifiers).displayString
+    }
+}
+
+/// Bordered label that takes keyboard focus and reports the next key press
+final class KeyCaptureUIView: UIView {
+    var onKeyCapture: ((String, [String]) -> Void)?
+    let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .monospacedSystemFont(ofSize: 17, weight: .medium)
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
+        ])
+        layer.cornerRadius = 7
+        layer.borderWidth = 2
+        layer.borderColor = tintColor.cgColor
+        backgroundColor = .tertiarySystemBackground
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focus)))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { DispatchQueue.main.async { [weak self] in self?.focus() } }
+    }
+
+    @objc private func focus() { becomeFirstResponder() }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        layer.borderColor = tintColor.cgColor
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var captured = false
+        for press in presses {
+            guard let key = press.key, let stroke = KeyStroke(key), !stroke.bindingKeyName.isEmpty else { continue }
+            onKeyCapture?(stroke.bindingKeyName, stroke.bindingModifierNames)
+            captured = true
+        }
+        // Swallow captured presses so they are not also treated as commands
+        if !captured { super.pressesBegan(presses, with: event) }
+    }
+}
+
+#endif

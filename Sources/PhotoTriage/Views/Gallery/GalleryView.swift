@@ -3,17 +3,16 @@ import SwiftUI
 /// Main gallery view with resizable thumbnail grid
 struct GalleryView: View {
     @EnvironmentObject var appState: AppState
-    @State private var showingOpenPanel = false
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 6), count: appState.galleryColumns)
     }
 
     var body: some View {
-        HSplitView {
+        SidePanelSplit {
             // Main grid
             VStack(spacing: 0) {
-                GalleryToolbar(showingOpenPanel: $showingOpenPanel)
+                GalleryToolbar(showingOpenPanel: $appState.showFolderPicker)
                 Divider()
 
                 // Grid or empty state
@@ -31,16 +30,18 @@ struct GalleryView: View {
                     noFolderState
                 }
             }
-            .frame(minWidth: 420)
-
+            .frame(minWidth: Platform.isTouch ? 300 : 420)
+        } panel: {
             // Detail panel
             if appState.showDetailPanel, let selected = appState.selectedAsset, appState.folder != nil {
                 DetailPanel(asset: selected)
-                    .frame(minWidth: 260, idealWidth: 300, maxWidth: 400)
+                    .frame(minWidth: 260, idealWidth: 300, maxWidth: Platform.isTouch ? 300 : 400)
             }
         }
+        // On iPadOS this is the Files browser, so any location it offers works: On My iPad,
+        // iCloud Drive, external drives and third-party providers.
         .fileImporter(
-            isPresented: $showingOpenPanel,
+            isPresented: $appState.showFolderPicker,
             allowedContentTypes: [.folder],
             allowsMultipleSelection: false
         ) { result in
@@ -84,7 +85,7 @@ struct GalleryView: View {
                 }
                 .padding(10)
             }
-            .background(Color(NSColor.underPageBackgroundColor))
+            .background(Color.underPageBackground)
             .onAppear {
                 scrollToSelected(proxy: proxy, anchor: .center)
             }
@@ -129,16 +130,22 @@ struct GalleryView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(NSColor.underPageBackgroundColor))
+        .background(Color.underPageBackground)
     }
 
     private func emptyFilterHint(_ filter: ImageFilter) -> String {
         switch filter {
         case .all: return ""
         case .unreviewed: return "Every photo in this folder has been reviewed."
-        case .kept: return "Press K on a photo, or use the arrow keys in Preview, to keep it."
+        case .kept:
+            return Platform.isTouch
+                ? "Touch and hold a photo and choose Keep, or step through photos in Preview, to keep them."
+                : "Press K on a photo, or use the arrow keys in Preview, to keep it."
         case .trashed: return "Nothing is marked for trash."
-        case .favorites: return "Press F on a photo to mark it as a favorite."
+        case .favorites:
+            return Platform.isTouch
+                ? "Tap the star on a photo to mark it as a favorite."
+                : "Press F on a photo to mark it as a favorite."
         }
     }
 
@@ -153,12 +160,12 @@ struct GalleryView: View {
                 .font(.callout)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Open Another Folder…") { showingOpenPanel = true }
+            Button("Open Another Folder…") { appState.showFolderPicker = true }
                 .controlSize(.large)
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(NSColor.underPageBackgroundColor))
+        .background(Color.underPageBackground)
     }
 
     private var noFolderState: some View {
@@ -176,7 +183,7 @@ struct GalleryView: View {
                 .multilineTextAlignment(.center)
 
             Button {
-                showingOpenPanel = true
+                appState.showFolderPicker = true
             } label: {
                 Label("Open Folder…", systemImage: "folder")
                     .padding(.horizontal, 8)
@@ -185,17 +192,25 @@ struct GalleryView: View {
             .controlSize(.large)
             .keyboardShortcut("o", modifiers: .command)
 
-            if let last = UserDefaults.standard.string(forKey: "lastFolderPath"),
-               FileManager.default.fileExists(atPath: last) {
-                Button("Reopen “\(URL(fileURLWithPath: last).lastPathComponent)”") {
-                    Task { await appState.openFolder(URL(fileURLWithPath: last)) }
+            if let last = FolderAccess.lastFolderName {
+                Button("Reopen “\(last)”") {
+                    Task {
+                        await appState.reopenLastFolder()
+                        if appState.folder == nil, appState.errorMessage == nil {
+                            appState.errorMessage = "“\(last)” can no longer be reached. Open it again with Open Folder…"
+                        }
+                    }
                 }
+                #if os(macOS)
                 .buttonStyle(.link)
+                #else
+                .buttonStyle(.borderless)
+                #endif
             }
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(NSColor.underPageBackgroundColor))
+        .background(Color.underPageBackground)
     }
 
     private func handleKeyAction(_ action: KeyAction) -> Bool {
@@ -248,7 +263,7 @@ struct GalleryView: View {
             appState.redo()
             return true
         case .openFolder:
-            showingOpenPanel = true
+            appState.showFolderPicker = true
             return true
         case .emptyTrash:
             appState.requestEmptyTrash()
@@ -296,9 +311,49 @@ struct AssetContextMenu: View {
             appState.toggleFavorite(on: asset)
         }
         Divider()
-        Button("Show in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([asset.displayURL])
+        RevealFileButton(url: asset.displayURL)
+    }
+}
+
+/// "Show in Finder" on macOS; on iPadOS, where there is no Finder, the share sheet (which
+/// also offers Save to Files, AirDrop, …).
+struct RevealFileButton: View {
+    let url: URL
+
+    var body: some View {
+        #if os(macOS)
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } label: {
+            Label("Show in Finder", systemImage: "folder")
         }
+        #else
+        ShareLink(item: url) {
+            Label("Share…", systemImage: "square.and.arrow.up")
+        }
+        #endif
+    }
+}
+
+/// Main content with an optional trailing side panel: a user-resizable split on macOS, a fixed
+/// side-by-side layout on iPadOS.
+struct SidePanelSplit<Main: View, Panel: View>: View {
+    @ViewBuilder let main: () -> Main
+    @ViewBuilder let panel: () -> Panel
+
+    var body: some View {
+        #if os(macOS)
+        HSplitView {
+            main()
+            panel()
+        }
+        #else
+        HStack(spacing: 0) {
+            main()
+            panel()
+                .overlay(alignment: .leading) { Divider() }
+        }
+        #endif
     }
 }
 
@@ -320,7 +375,7 @@ struct GalleryToolbar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color.windowBackground)
     }
 
     private func toolbarRow(labels: Bool, segmentedFilter: Bool) -> some View {
@@ -358,7 +413,7 @@ struct GalleryToolbar: View {
                 .foregroundStyle(trashedCount > 0 ? .red : .secondary)
                 .disabled(trashedCount == 0)
                 .help(trashedCount > 0
-                      ? "Move \(trashedCount) photo(s) marked for trash to the macOS Trash (⌘⌫)"
+                      ? "Move \(trashedCount) photo(s) marked for trash to \(Platform.systemTrashName) (⌘⌫)"
                       : "No photos are marked for trash")
                 .fixedSize()
             } else {
@@ -373,6 +428,15 @@ struct GalleryToolbar: View {
             .help(appState.showDetailPanel ? "Hide Details (I)" : "Show Details (I)")
             .disabled(appState.folder == nil)
             .fixedSize()
+
+            #if os(iOS)
+            // macOS has a Settings window; here the shortcut editor is a sheet
+            Button(action: { appState.showShortcutSettings = true }) {
+                Image(systemName: "keyboard")
+            }
+            .help("Keyboard shortcuts")
+            .fixedSize()
+            #endif
         }
     }
 
@@ -452,7 +516,7 @@ struct GalleryStatusBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
-            .background(Color(NSColor.windowBackgroundColor))
+            .background(Color.windowBackground)
         }
     }
 

@@ -6,20 +6,20 @@ import SwiftUI
 struct ClippingOverlay: View {
     let url: URL
 
-    @State private var highlights: NSImage? = nil
-    @State private var shadows: NSImage? = nil
+    @State private var highlights: PlatformImage? = nil
+    @State private var shadows: PlatformImage? = nil
     @State private var visible = true
 
     var body: some View {
         ZStack {
             if let h = highlights {
-                Image(nsImage: h)
+                Image(platformImage: h)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .opacity(visible ? 0.9 : 0)
             }
             if let s = shadows {
-                Image(nsImage: s)
+                Image(platformImage: s)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .opacity(visible ? 0.9 : 0)

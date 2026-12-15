@@ -62,11 +62,12 @@ struct SentinelState: Equatable {
 
     /// Refresh state by checking filesystem
     mutating func refresh() {
-        let fileManager = FileManager.default
-        isKeep = fileManager.fileExists(atPath: sentinelURL(for: .keep).path)
-        isTrash = fileManager.fileExists(atPath: sentinelURL(for: .trash).path)
-        isFavorite = fileManager.fileExists(atPath: sentinelURL(for: .favorite).path)
-        isReviewed = fileManager.fileExists(atPath: sentinelURL(for: .reviewed).path)
+        // `CloudFiles.exists` also recognises sentinels that iCloud has synced but not yet
+        // downloaded to an iPad (on macOS it is a plain existence check).
+        isKeep = CloudFiles.exists(sentinelURL(for: .keep))
+        isTrash = CloudFiles.exists(sentinelURL(for: .trash))
+        isFavorite = CloudFiles.exists(sentinelURL(for: .favorite))
+        isReviewed = CloudFiles.exists(sentinelURL(for: .reviewed))
     }
 
     /// Set a sentinel state and persist to filesystem
@@ -76,13 +77,16 @@ struct SentinelState: Equatable {
 
         if value {
             // Create zero-byte sentinel file
-            if !fileManager.fileExists(atPath: url.path) {
-                fileManager.createFile(atPath: url.path, contents: nil, attributes: nil)
+            if !CloudFiles.exists(url) {
+                guard fileManager.createFile(atPath: url.path, contents: nil, attributes: nil) else {
+                    throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: url.path])
+                }
             }
         } else {
             // Remove sentinel file
-            if fileManager.fileExists(atPath: url.path) {
-                try fileManager.removeItem(at: url)
+            let onDisk = CloudFiles.onDiskURL(for: url)
+            if fileManager.fileExists(atPath: onDisk.path) {
+                try fileManager.removeItem(at: onDisk)
             }
         }
 

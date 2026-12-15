@@ -18,6 +18,10 @@ DerivedData/
 # App bundle (built artifact)
 PhotoTriage.app/
 
+# iPad build: generated project output and per-developer signing settings
+build-ipad/
+iOS/Local.xcconfig
+
 # macOS
 .DS_Store
 .AppleDouble

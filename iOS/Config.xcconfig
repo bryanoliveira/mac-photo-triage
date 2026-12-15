@@ -1,0 +1,9 @@
+// Build settings for the iPad app that are not in project.yml.
+//
+// To run on a real iPad, signing needs your Apple developer team. Put it in a file named
+// Local.xcconfig next to this one (it is git-ignored), for example:
+//
+//     DEVELOPMENT_TEAM = ABCDE12345
+//
+// The simulator needs no team.
+#include? "Local.xcconfig"

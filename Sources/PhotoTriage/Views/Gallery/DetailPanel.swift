@@ -21,7 +21,7 @@ struct DetailPanel: View {
             }
             .padding()
         }
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color.windowBackground)
         .task(id: asset.displayURL) { await checkBackup() }
         .onChange(of: appState.cropVersion) { _, _ in Task { await checkBackup() } }
     }
@@ -38,7 +38,7 @@ struct DetailPanel: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .frame(maxWidth: .infinity)
                 .onTapGesture(count: 2) { appState.showPreview(for: asset) }
-                .help("Double-click to open in Preview")
+                .help("\(Platform.doubleClick) to open in Preview")
 
             HStack(alignment: .firstTextBaseline) {
                 Text(asset.displayName)
@@ -175,14 +175,10 @@ struct DetailPanel: View {
                 .help("Replace the edited file with the unedited original (undoable)")
             }
 
-            Button(action: {
-                NSWorkspace.shared.activateFileViewerSelecting([asset.displayURL])
-            }) {
-                Label("Show in Finder", systemImage: "folder")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderless)
-            .padding(.top, 4)
+            RevealFileButton(url: asset.displayURL)
+                .frame(maxWidth: .infinity)
+                .buttonStyle(.borderless)
+                .padding(.top, 4)
         }
     }
 

@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import ImageIO
 import CoreImage
 
@@ -17,10 +16,10 @@ struct CropOverlay: View {
     var showClippingWarnings: Bool = false
 
     // Base image (thumbnail at display resolution, EXIF-corrected)
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
     @State private var baseCGImage: CGImage?
     // CI-adjusted version of `image`, updated asynchronously when adjustments change
-    @State private var adjustedImage: NSImage?
+    @State private var adjustedImage: PlatformImage?
     @State private var histogram: Histogram?
     @State private var clippingMasks: ClippingAnalyzer.ClippingMasks?
     @State private var containerSize: CGSize = .zero
@@ -28,22 +27,29 @@ struct CropOverlay: View {
     // True while the user holds the preview-original button or backtick key
     @State private var showingOriginalPreview = false
 
-    private let handleSize: CGFloat = 12
+    /// Visible corner-handle diameter, and the (larger, on touch screens) area that grabs it
+    private let handleSize: CGFloat = Platform.isTouch ? 20 : 12
+    private let handleHitSize: CGFloat = Platform.isTouch ? 48 : 12
+    /// Margin around the photo while editing, so on a touch screen the corner handles stay
+    /// clear of the screen edges (and their system edge gestures)
+    private let canvasInset: CGFloat = Platform.isTouch ? 24 : 0
     private let minCropSize: CGFloat = 50
     private let sidebarWidth: CGFloat = 260
 
-    private var displayImage: NSImage? { adjustedImage ?? image }
+    private var displayImage: PlatformImage? { adjustedImage ?? image }
 
     private var displayedImageRect: CGRect {
         guard imageSize.width > 0, imageSize.height > 0,
               containerSize.width > 0, containerSize.height > 0 else { return .zero }
+        let available = CGSize(width: max(1, containerSize.width - 2 * canvasInset),
+                               height: max(1, containerSize.height - 2 * canvasInset))
         let imageAspect = imageSize.width / imageSize.height
-        let containerAspect = containerSize.width / containerSize.height
+        let containerAspect = available.width / available.height
         let (w, h): (CGFloat, CGFloat)
         if imageAspect > containerAspect {
-            w = containerSize.width; h = w / imageAspect
+            w = available.width; h = w / imageAspect
         } else {
-            h = containerSize.height; w = h * imageAspect
+            h = available.height; w = h * imageAspect
         }
         return CGRect(
             x: (containerSize.width - w) / 2,
@@ -80,7 +86,7 @@ struct CropOverlay: View {
                 histogram: histogram
             )
             .frame(width: sidebarWidth)
-            .background(Color(NSColor.windowBackgroundColor))
+            .background(Color.windowBackground)
         }
         // Backtick key (key code 50 on standard keyboards) — hold for original preview
         .background(
@@ -115,9 +121,10 @@ struct CropOverlay: View {
     @ViewBuilder
     private var originalPreviewLayer: some View {
         if let img = image {
-            Image(nsImage: img)
+            Image(platformImage: img)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
+                .padding(canvasInset)
 
             // "Original" badge
             VStack {
@@ -141,12 +148,12 @@ struct CropOverlay: View {
 
     /// The adjusted image with (optional) clipping masks stacked exactly on top of it
     @ViewBuilder
-    private func adjustedImageStack(_ img: NSImage) -> some View {
+    private func adjustedImageStack(_ img: PlatformImage) -> some View {
         ZStack {
-            Image(nsImage: img).resizable()
+            Image(platformImage: img).resizable()
             if showClippingWarnings, let masks = clippingMasks {
-                Image(nsImage: masks.highlights).resizable().opacity(0.85)
-                Image(nsImage: masks.shadows).resizable().opacity(0.85)
+                Image(platformImage: masks.highlights).resizable().opacity(0.85)
+                Image(platformImage: masks.shadows).resizable().opacity(0.85)
             }
         }
         .aspectRatio(img.size, contentMode: .fit)
@@ -157,6 +164,7 @@ struct CropOverlay: View {
         if let img = displayImage {
             adjustedImageStack(img)
                 .rotationEffect(.degrees(fineRotation))
+                .padding(canvasInset)
 
             if let crop = cropRect {
                 let displayCrop = toDisplay(crop)
@@ -186,6 +194,7 @@ struct CropOverlay: View {
                             )
                         }
                     }
+                    .padding(canvasInset)
 
                 Rectangle()
                     .stroke(Color.white, lineWidth: 2)
@@ -224,8 +233,7 @@ struct CropOverlay: View {
             Self.renderPreview(base, adjustments: adj, clipping: clipping)
         }.value
         guard !Task.isCancelled else { return }
-        adjustedImage = adj.isIdentity ? image : NSImage(cgImage: result.image,
-                                                          size: NSSize(width: result.image.width, height: result.image.height))
+        adjustedImage = adj.isIdentity ? image : PlatformImage.from(cgImage: result.image)
         histogram = result.histogram
         clippingMasks = result.masks
     }
@@ -287,7 +295,10 @@ struct CropOverlay: View {
         ForEach(corners, id: \.2) { corner in
             Circle()
                 .fill(Color.white)
+                .shadow(color: .black.opacity(Platform.isTouch ? 0.4 : 0), radius: 1.5)
                 .frame(width: handleSize, height: handleSize)
+                .frame(width: handleHitSize, height: handleHitSize)
+                .contentShape(Rectangle())
                 .position(x: corner.0, y: corner.1)
                 .gesture(resizeCropGesture(corner: corner.2))
         }
@@ -444,8 +455,7 @@ struct CropOverlay: View {
                 ]
 
                 if let thumbCG = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
-                    let nsImage = NSImage(cgImage: thumbCG,
-                                         size: NSSize(width: thumbCG.width, height: thumbCG.height))
+                    let nsImage = PlatformImage.from(cgImage: thumbCG)
                     let size = nativeSize.width > 0 ? nativeSize
                                                     : CGSize(width: thumbCG.width, height: thumbCG.height)
                     DispatchQueue.main.async {
@@ -461,8 +471,7 @@ struct CropOverlay: View {
                         return
                     }
                     let cgImg = raw.applyingExifOrientation(orientation) ?? raw
-                    let nsImage = NSImage(cgImage: cgImg,
-                                         size: NSSize(width: cgImg.width, height: cgImg.height))
+                    let nsImage = PlatformImage.from(cgImage: cgImg)
                     let size = nativeSize.width > 0 ? nativeSize
                                                     : CGSize(width: cgImg.width, height: cgImg.height)
                     DispatchQueue.main.async {
@@ -474,62 +483,6 @@ struct CropOverlay: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - Hold-key monitor
-
-/// Zero-size background view that tracks key-down and key-up for a single key code.
-/// Sets `isPressed` to true while the key is held, false when released.
-private struct HoldKeyMonitor: NSViewRepresentable {
-    let keyCode: UInt16
-    @Binding var isPressed: Bool
-
-    func makeNSView(context: Context) -> HoldKeyNSView {
-        let v = HoldKeyNSView()
-        v.keyCode = keyCode
-        v.onDown = { isPressed = true }
-        v.onUp   = { isPressed = false }
-        return v
-    }
-
-    func updateNSView(_ nsView: HoldKeyNSView, context: Context) {
-        nsView.onDown = { isPressed = true }
-        nsView.onUp   = { isPressed = false }
-    }
-
-    class HoldKeyNSView: NSView {
-        var keyCode: UInt16 = 0
-        var onDown: (() -> Void)?
-        var onUp:   (() -> Void)?
-        private var downMonitor: Any?
-        private var upMonitor:   Any?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil { install() } else { remove() }
-        }
-
-        private func install() {
-            guard downMonitor == nil else { return }
-            downMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, event.keyCode == self.keyCode, !event.isARepeat else { return event }
-                DispatchQueue.main.async { self.onDown?() }
-                return nil  // consume — prevents system beep
-            }
-            upMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
-                guard let self, event.keyCode == self.keyCode else { return event }
-                DispatchQueue.main.async { self.onUp?() }
-                return nil
-            }
-        }
-
-        private func remove() {
-            if let m = downMonitor { NSEvent.removeMonitor(m); downMonitor = nil }
-            if let m = upMonitor   { NSEvent.removeMonitor(m); upMonitor   = nil }
-        }
-
-        deinit { remove() }
     }
 }
 
@@ -620,7 +573,7 @@ private struct EditSidebarPanel: View {
                                       help: "Uniform saturation")
                     }
 
-                    Text("Double-click a slider's name to reset it.")
+                    Text("\(Platform.doubleClick) a slider's name to reset it.")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -813,7 +766,7 @@ private struct PreviewOriginalButton: View {
         .foregroundStyle(isPressed ? Color.white : Color.primary)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 7)
-        .background(isPressed ? Color.accentColor : Color(NSColor.controlBackgroundColor))
+        .background(isPressed ? Color.accentColor : Color.controlBackground)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.3), lineWidth: 1))
         .simultaneousGesture(

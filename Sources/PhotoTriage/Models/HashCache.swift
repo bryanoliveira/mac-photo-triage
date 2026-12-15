@@ -25,7 +25,7 @@ actor HashCache {
 
     init(folderURL: URL) async throws {
         self.folderURL = folderURL
-        let dbPath = folderURL.appendingPathComponent(".photo-triage.db").path
+        let dbPath = AppPaths.databaseURL(forFolder: folderURL).path
 
         // Create database
         dbQueue = try DatabaseQueue(path: dbPath)

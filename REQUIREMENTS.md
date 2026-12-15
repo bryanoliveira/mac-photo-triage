@@ -2,7 +2,7 @@
 
 ## Overview
 
-Native macOS app for organizing DSLR photos. Three primary views: **Gallery** (default, grid browse), **Preview** (view/edit single image), and **Triage** (compare similar images side-by-side, decide what to keep).
+Native macOS and iPadOS app for organizing DSLR photos. The iPad app has the same views and features; see [iPad](#ipad) for what differs. Three primary views: **Gallery** (default, grid browse), **Preview** (view/edit single image), and **Triage** (compare similar images side-by-side, decide what to keep).
 
 ## Views
 
@@ -251,12 +251,24 @@ All shortcuts are **configurable** via Preferences (⌘,). Defaults:
 
 Shortcuts only act on the main window — typing in Settings never triggers photo actions.
 
+## iPad
+
+Same features and behaviour as the Mac app, including RAW+JPEG pairing, sentinels, similarity triage, edits with backups, undo and progress resume. Differences:
+
+- **Folder selection** through the system Files picker (On My iPad, iCloud Drive, external storage, third-party providers). The last folder is remembered and offered as **Reopen** on the start screen
+- **iCloud Drive**: photos not yet downloaded are listed immediately and downloaded on demand when their pixels are first needed; the scan itself never forces a download
+- **Sentinel files and `.photo-triage-originals/`** are written into the photo folder exactly as on the Mac, so decisions travel with the folder. The SQLite cache/progress database is stored inside the app, not in the folder
+- **Empty Trash** moves files to the Files app's Recently Deleted; where the storage has none, to a `Photo Triage Trash` folder beside the photos
+- **Touch**: tap select, double-tap open / 100% zoom, pinch zoom, drag pan, horizontal swipe in Preview to step (auto-keeping like the arrow keys), long-press for context menus, larger crop handles, **Share…** in place of Show in Finder
+- **Hardware keyboard**: all shortcuts in the table above work and are rebindable (keyboard button in the gallery toolbar, or ⌘,); hold `` ` `` to preview the original while editing
+- **Layout**: all orientations, Split View and Stage Manager sizes; toolbars collapse to icons when narrow
+
 ## Non-Functional Requirements
 
-- **Platform**: macOS 14+ (Sonoma), native SwiftUI + AppKit interop
+- **Platform**: macOS 14+ (Sonoma), native SwiftUI + AppKit interop; iPadOS 17+ from the same sources with UIKit interop
 - **Performance**: handle folders of 1000+ images; lazy-load thumbnails; background hash computation; thumbnail reload is targeted to individual assets (not full-grid reload); decoded thumbnails and screen-size images are cached in memory and neighbours are prefetched; images are never decoded on the main thread
 - **No network**: fully offline, no telemetry, no cloud
 - **Undo**: full undo stack for triage decisions and file edits. Decisions restore the exact previous state. File edits (crop, straighten, tone, 90° rotation, restore original) are undone by restoring a snapshot taken just before the edit, so undo returns to the *previous* version (not all the way to the original); undoing a photo's first edit also removes its backup
 - **Window management**: resizable, supports full-screen
-- **Build**: `build.sh` for binary-only build; `make-app.sh` to build and assemble a signed `.app` bundle
-- **Tests**: unit tests runnable via `swift test` / `test.sh`
+- **Build**: `build.sh` for binary-only build; `make-app.sh` to build and assemble a signed `.app` bundle; `make-ipad.sh` to generate the Xcode project and build the iPad app
+- **Tests**: unit tests runnable via `swift test` / `test.sh` (Mac) and `make-ipad.sh test` (iPad simulator)

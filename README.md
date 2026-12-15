@@ -1,6 +1,6 @@
 # Photo Triage
 
-A native macOS app for fast, offline triage of DSLR photo folders. Browse a gallery, review images side-by-side against their closest match, and cull duplicates/near-duplicates — all backed by plain files on disk, with no cloud, database lock-in, or ML models.
+A native macOS and iPadOS app for fast, offline triage of DSLR photo folders. Browse a gallery, review images side-by-side against their closest match, and cull duplicates/near-duplicates — all backed by plain files on disk, with no cloud, database lock-in, or ML models.
 
 - **Gallery** — resizable thumbnail grid with filters, sort, keyboard culling and a detail sidebar
 - **Preview** — single-photo view that always shows whether the photo is kept or trashed; arrow keys keep as you go; true 100% zoom; crop, straightening, tone/colour adjustments (with a live histogram) and 90° rotation baked to disk
@@ -10,8 +10,8 @@ State (`.keep` / `.trash` / `.favorite` / `.reviewed`) is stored as zero-byte se
 
 ## Requirements
 
-- macOS 14 (Sonoma) or later
-- Xcode 15+ / Swift 5.9+ command line tools
+- **Mac app**: macOS 14 (Sonoma) or later; Xcode 15+ / Swift 5.9+ command line tools
+- **iPad app**: iPadOS 17 or later; full Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
 ## Getting Started
 
@@ -29,9 +29,30 @@ cd mac-photo-triage
 open PhotoTriage.app
 ```
 
-Run the test suite with `./test.sh` (or `./test.sh <TestName>` to filter). There is no `.xcodeproj` — everything goes through Swift Package Manager.
+Run the test suite with `./test.sh` (or `./test.sh <TestName>` to filter). The Mac app has no `.xcodeproj` — everything goes through Swift Package Manager.
 
 On first launch, open a folder (⌘O) containing JPEGs and/or RAW files. The app pairs RAW+JPEG files that share a filename stem (e.g. `IMG_1234.CR3` + `IMG_1234.JPG`), computes perceptual hashes in the background, and drops you into the Gallery.
+
+## iPad
+
+The iPad app is the same code as the Mac app (one source tree, `#if os(...)` where the platforms differ) with the same three views and the same features: RAW+JPEG pairing, keep/trash/favorite sentinels, similarity triage, crop/straighten/tone edits with backups, undo, Empty Trash.
+
+```bash
+./make-ipad.sh          # generate PhotoTriage.xcodeproj and build for the iPad simulator
+./make-ipad.sh open     # generate it and open Xcode — pick a simulator or your iPad and press Run
+./make-ipad.sh test     # run the unit tests in an iPad simulator
+```
+
+The Xcode project is generated from `project.yml` and is not checked in. To install on your own iPad, create `iOS/Local.xcconfig` (git-ignored) with your signing team — `DEVELOPMENT_TEAM = ABCDE12345` — or choose the team in Xcode's Signing & Capabilities tab.
+
+What differs from the Mac:
+
+- **Opening a folder** uses the Files picker, so anything Files can see works: On My iPad, iCloud Drive, external drives and SD cards, and other providers. The folder is remembered (as a security-scoped bookmark) and offered again as **Reopen** on the next launch.
+- **iCloud folders**: photos that are not downloaded yet show up immediately and are downloaded when the app first needs their pixels (thumbnail, similarity analysis, preview). A large folder that lives only in iCloud therefore takes a while to analyse the first time.
+- **State lives in the same place**: `.keep`/`.trash`/`.favorite` sentinels and `.photo-triage-originals/` backups are written next to the photos, so a folder synced through iCloud Drive carries its decisions between the iPad and the Mac. The hash cache and resume position are kept inside the app instead of in the folder.
+- **Touch**: tap to select, double-tap to open or zoom to 100%, pinch to zoom, drag to pan, swipe left/right in Preview to step (keeping as you go, like the arrow keys), long-press a thumbnail for the context menu, **Share…** instead of Show in Finder.
+- **Hardware keyboard**: every Mac shortcut works with a Magic Keyboard or any other keyboard, and they are rebindable from the keyboard button in the gallery toolbar.
+- **Empty Trash** moves photos to the Files app's *Recently Deleted*. Storage that has no Recently Deleted (some external drives and providers) gets a `Photo Triage Trash` folder next to the photos instead — either way nothing is deleted outright.
 
 ## Usage
 
@@ -65,7 +86,10 @@ Sources/PhotoTriage/
 ├── Models/      ImageAsset, ImageFolder, SimilarityEngine, HashCache, ProgressStore, SentinelState
 ├── Views/       Gallery/ Preview/ Triage/ Shared/ Settings/
 ├── Services/    CropService, EditHistory, ImagePipeline, ClippingAnalyzer, TrashService
+├── Platform/    what differs between macOS and iPadOS: image/colour types, folder access, iCloud files
 └── Utilities/   DHash, ColorHistogram, Histogram, EXIFReader, FileExtensions
+iOS/             iPad asset catalog (icon, accent colour) and signing config
+project.yml      XcodeGen spec for the iPad app and its test target
 Tests/
 ├── PhotoTriageTests/     unit tests (swift test)
 └── PhotoTriageUITests/   XCUITest stubs (not yet exercised — need fixture images)
@@ -113,7 +137,7 @@ All destructive JPEG edits go through `Sources/PhotoTriage/Services/CropService.
 
 Follow the existing `Gallery`/`Preview`/`Triage` pattern: a folder under `Views/`, a case in `AppState.AppView`, and a transition method on `AppState` (see `showGallery()`) that syncs shared state (`selectedAsset`, etc.) before switching `currentView`.
 
-Before submitting changes, run `./test.sh` and update `TODO.md`/`ARCHITECTURE.md` if you've changed behavior they document.
+Before submitting changes, run `./test.sh` and `./make-ipad.sh` (new code must compile for both platforms — keep AppKit/UIKit behind `#if os(...)`, preferably in `Platform/`), and update `TODO.md`/`ARCHITECTURE.md` if you've changed behavior they document.
 
 ## Documentation Map
 

@@ -90,10 +90,22 @@
 - [x] 75. Removed unreferenced stubs (`ImageLoader`, `RAWDecoder`, `UndoService`, `RotationControls`, `ImageRenderer`)
 - [x] 76. Unit tests: 150 total (AppState behaviour, ToneMapper, EditHistory, ImagePipeline/Histogram/clipping, KeyEventMatcher, sorting); UI test stubs for the new behaviour
 
+## Phase 8: iPad app
+- [x] 77. Shared source tree builds for iPadOS 17+ (`project.yml` + XcodeGen, `make-ipad.sh`); AppKit/UIKit differences isolated in `Platform/`
+- [x] 78. Folder selection through the Files picker with security-scoped access and a remembered-folder bookmark
+- [x] 79. iCloud Drive: placeholder/dataless files listed at scan and downloaded on demand (`CloudFiles`)
+- [x] 80. Per-folder SQLite database kept in Application Support on iPad (sentinels and backups stay in the folder)
+- [x] 81. Empty Trash via `FileManager.trashItem`, with a `Photo Triage Trash` folder fallback
+- [x] 82. Hardware-keyboard shortcuts through `UIPress` (same bindings, rebindable in a sheet); hold-to-preview-original
+- [x] 83. Touch adaptations: swipe to step in Preview, larger crop handles + edit inset, wider triage divider, Share…
+- [x] 84. iPad app icon / accent colour; unit tests compile and run against the iPad target
+
 ## Remaining / Not Yet Implemented
+- [ ] iPad: test on a physical iPad — real iCloud Drive folders (download-on-demand, sentinels syncing to the Mac), external SD cards, camera RAW formats, Recently Deleted behaviour per provider
+- [ ] iPad: on-screen (no keyboard) equivalents for the less common shortcuts are toolbar-only; consider gestures for keep/trash in Preview
 - [ ] Window size/position persistence (last-opened folder is now remembered)
 - [ ] Performance testing with 1000+ image folders
-- [ ] App icon + menu bar polish
+- [ ] Menu bar polish (app icon done)
 - [ ] UI tests — currently stubbed with XCTSkip; need test image fixture set and a UI test target
 - [ ] Keyboard handler: verify arrow key focus without requiring a prior click (local event monitor is in place; needs hardware testing)
 - [ ] Thumbnail disk cache (in-memory cache via `ImagePipeline` exists)

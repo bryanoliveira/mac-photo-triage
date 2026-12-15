@@ -45,6 +45,8 @@ struct TriageView: View {
                 if appState.triageFinished {
                     ZStack {
                         Color.black.opacity(0.55)
+                            .contentShape(Rectangle())
+                            .onTapGesture { appState.triageFinished = false }
                         TriageCompleteView()
                     }
                     .transition(.opacity)
@@ -139,7 +141,7 @@ struct TriageToolbar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color.windowBackground)
     }
 
     private func row(compact: Bool) -> some View {
@@ -258,7 +260,8 @@ struct ResizableDivider: View {
         Rectangle()
             .fill(isDragging ? Color.accentColor : Color.gray.opacity(0.35))
             .frame(width: 2)
-            .contentShape(Rectangle().inset(by: -5))
+            // A finger needs a much wider grab area than a mouse pointer
+            .contentShape(Rectangle().inset(by: Platform.isTouch ? -16 : -5))
             .gesture(
                 DragGesture(coordinateSpace: .global)
                     .onChanged { value in
@@ -273,6 +276,7 @@ struct ResizableDivider: View {
                     }
             )
             .onTapGesture(count: 2) { position = 0.5 }
+            #if os(macOS)
             .onHover { hovering in
                 if hovering {
                     NSCursor.resizeLeftRight.push()
@@ -280,6 +284,7 @@ struct ResizableDivider: View {
                     NSCursor.pop()
                 }
             }
-            .help("Drag to resize · double-click to reset")
+            #endif
+            .help("Drag to resize · \(Platform.doubleClick.lowercased()) to reset")
     }
 }

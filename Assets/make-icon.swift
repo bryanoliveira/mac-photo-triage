@@ -1,5 +1,8 @@
 #!/usr/bin/env swift
-// Renders the PhotoTriage app icon and packs it into Assets/AppIcon.icns.
+// Renders the PhotoTriage app icon:
+//   Assets/AppIcon.png, Assets/AppIcon.icns                    — macOS (rounded square with shadow)
+//   iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png         — iPadOS (opaque, full-bleed; the
+//                                                                 system applies its own mask)
 // Usage: swift Assets/make-icon.swift   (run from the repo root)
 //
 // Design: a macOS-style rounded square with a dusk gradient, two stacked photo
@@ -93,21 +96,33 @@ func drawPrint(_ ctx: CGContext, size: CGSize, landscape: Bool) {
     ctx.restoreGState()
 }
 
-func renderIcon() -> CGImage {
+/// - Parameter fullBleed: false draws the macOS shape (824pt rounded body with a shadow on a
+///   transparent canvas); true fills the whole opaque canvas, as iOS / iPadOS icons require.
+func renderIcon(fullBleed: Bool = false) -> CGImage {
+    let alpha: CGImageAlphaInfo = fullBleed ? .noneSkipLast : .premultipliedLast
     let ctx = CGContext(data: nil, width: Int(canvas), height: Int(canvas), bitsPerComponent: 8,
                         bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        bitmapInfo: alpha.rawValue)!
 
     // macOS Big Sur+ icon grid: 824pt body inset 100pt, with a soft shadow.
     let body = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let bodyPath = CGPath(roundedRect: body, cornerWidth: 185, cornerHeight: 185, transform: nil)
+    var bodyPath = CGPath(roundedRect: body, cornerWidth: 185, cornerHeight: 185, transform: nil)
 
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x000000, 0.3))
-    ctx.addPath(bodyPath)
-    ctx.setFillColor(color(0x1B1F3B))
-    ctx.fillPath()
-    ctx.restoreGState()
+    if fullBleed {
+        // Scale the artwork so the body covers the canvas, and square off its corners
+        let scale = canvas / body.width
+        ctx.translateBy(x: canvas / 2, y: canvas / 2)
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -canvas / 2, y: -canvas / 2)
+        bodyPath = CGPath(rect: body, transform: nil)
+    } else {
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x000000, 0.3))
+        ctx.addPath(bodyPath)
+        ctx.setFillColor(color(0x1B1F3B))
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
 
     linearGradient(ctx, in: bodyPath, colors: [color(0x3A4FB8), color(0x1A1D45)],
                    from: CGPoint(x: body.minX, y: body.maxY), to: CGPoint(x: body.maxX, y: body.minY))
@@ -163,10 +178,11 @@ func renderIcon() -> CGImage {
     return ctx.makeImage()!
 }
 
-func writePNG(_ image: CGImage, size: Int, to url: URL) {
+func writePNG(_ image: CGImage, size: Int, to url: URL, opaque: Bool = false) {
+    let alpha: CGImageAlphaInfo = opaque ? .noneSkipLast : .premultipliedLast
     let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        bitmapInfo: alpha.rawValue)!
     ctx.interpolationQuality = .high
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
     let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
@@ -193,3 +209,9 @@ try! p.run()
 p.waitUntilExit()
 precondition(p.terminationStatus == 0, "iconutil failed")
 print("Wrote Assets/AppIcon.png and Assets/AppIcon.icns")
+
+// iPadOS
+let iosIconset = URL(fileURLWithPath: "iOS/Assets.xcassets/AppIcon.appiconset")
+try! fm.createDirectory(at: iosIconset, withIntermediateDirectories: true)
+writePNG(renderIcon(fullBleed: true), size: 1024, to: iosIconset.appendingPathComponent("AppIcon.png"), opaque: true)
+print("Wrote iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png")

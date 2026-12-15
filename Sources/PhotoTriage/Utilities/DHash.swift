@@ -1,6 +1,11 @@
 import Foundation
 import CoreGraphics
+import ImageIO
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 /// Perceptual hash (dHash) implementation for image similarity detection
 /// Uses difference hash algorithm: 17x16 grayscale → 256-bit hash
@@ -12,17 +17,39 @@ enum DHash {
 
     /// Compute dHash for an image at the given URL
     static func compute(from url: URL) -> Data? {
+        #if os(macOS)
         guard let image = NSImage(contentsOf: url) else {
             return nil
         }
         return compute(from: image)
+        #else
+        // Files in iCloud Drive may not be on the device yet
+        guard CloudFiles.ensureLocal(url),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        // A small downsampled decode is plenty for a 17×16 hash and keeps memory flat on iPad
+        // while a folder of 45 MP files is being analysed.
+        let options: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return compute(from: cgImage)
+        #endif
     }
 
-    /// Compute dHash from an NSImage
-    static func compute(from image: NSImage) -> Data? {
+    /// Compute dHash from an in-memory image (NSImage / UIImage)
+    static func compute(from image: PlatformImage) -> Data? {
+        #if os(macOS)
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
         }
+        #else
+        guard let cgImage = image.cgImage else { return nil }
+        #endif
         return compute(from: cgImage)
     }
 

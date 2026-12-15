@@ -5,17 +5,17 @@ struct GalleryThumbnail: View {
     @ObservedObject var asset: ImageAsset
     let isSelected: Bool
 
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
     @State private var isLoading = true
     @State private var isHovering = false
 
     var body: some View {
         ZStack {
-            Color(NSColor.controlBackgroundColor)
+            Color.controlBackground
 
             // Thumbnail image — trashed photos are dimmed and desaturated so decisions read at a glance
             if let image = image {
-                Image(nsImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)
@@ -70,13 +70,13 @@ struct AsyncThumbnail: View {
     let size: CGFloat
     var reloadToken: Int = 0
 
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
     @State private var isLoading = true
 
     var body: some View {
         Group {
             if let image = image {
-                Image(nsImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)

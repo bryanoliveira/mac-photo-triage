@@ -15,7 +15,7 @@ struct TriageControls: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(Color.windowBackground)
     }
 
     private func row(compact: Bool) -> some View {
@@ -91,7 +91,7 @@ struct TriageActionButton: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Color(NSColor.controlBackgroundColor).opacity(isHovering ? 1 : 0.7),
+            .background(Color.controlBackground.opacity(isHovering ? 1 : 0.7),
                         in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(color.opacity(isHovering && isEnabled ? 0.6 : 0.15)))
             .contentShape(RoundedRectangle(cornerRadius: 8))
@@ -167,7 +167,8 @@ struct TriageCompleteView: View {
             }
             .controlSize(.large)
 
-            Text("Press ← to go back to the last photo")
+            Text(Platform.isTouch ? "Tap outside this card to go back to the last photo"
+                                  : "Press ← to go back to the last photo")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
