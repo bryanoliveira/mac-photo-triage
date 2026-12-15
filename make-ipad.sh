@@ -31,11 +31,14 @@ fi
 echo "==> Generating $PROJECT"
 xcodegen generate --quiet
 
-# Name of the first installed iPad simulator, or nothing if no iOS simulator runtime is installed
+# "UDID<tab>name" of the first installed iPad simulator, or nothing if no iOS simulator runtime is installed
 first_ipad_simulator() {
     xcrun simctl list devices available 2>/dev/null \
-        | sed -n 's/^ *\(iPad[^(]*[^( ]\) *(.*/\1/p' | head -1
+        | sed -nE 's/^ *(iPad.*) \(([0-9A-F-]{36})\) \(.*$/\2	\1/p' | head -1
 }
+SIM="$(first_ipad_simulator)"
+SIM_ID="${SIM%%$'\t'*}"
+SIM_NAME="${SIM#*$'\t'}"
 
 case "$MODE" in
     open)
@@ -50,10 +53,9 @@ case "$MODE" in
         APP="$DERIVED/Build/Products/Debug-iphonesimulator/PhotoTriage.app"
         echo ""
         echo "Built $APP"
-        SIM="$(first_ipad_simulator)"
         if [[ -n "$SIM" ]]; then
-            echo "Run it in a simulator:"
-            echo "  xcrun simctl boot \"$SIM\"; open -a Simulator"
+            echo "Run it in a simulator ($SIM_NAME):"
+            echo "  xcrun simctl boot $SIM_ID; open -a Simulator"
             echo "  xcrun simctl install booted \"$APP\" && xcrun simctl launch booted com.phototype.phototriage"
         else
             echo "No iPad simulator is installed (Xcode > Settings > Components, or: xcodebuild -downloadPlatform iOS)."
@@ -62,15 +64,14 @@ case "$MODE" in
         ;;
 
     test)
-        SIM="$(first_ipad_simulator)"
         if [[ -z "$SIM" ]]; then
             echo "Error: no iPad simulator is installed."
             echo "Install an iOS simulator runtime (Xcode > Settings > Components, or: xcodebuild -downloadPlatform iOS)."
             exit 1
         fi
-        echo "==> Testing on $SIM"
+        echo "==> Testing on $SIM_NAME"
         xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
-            -destination "platform=iOS Simulator,name=$SIM" \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
             -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet test
         ;;
 
