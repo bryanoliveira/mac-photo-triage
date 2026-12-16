@@ -36,6 +36,18 @@ struct CropOverlay: View {
     @State private var dragStartCrop: CropRect?
     // True while the user holds the preview-original button or backtick key
     @State private var showingOriginalPreview = false
+    /// The photo to compare against: the camera's original JPEG (nil = `image`, when the source
+    /// being edited is that JPEG, or there is none because the photo is RAW-only)
+    @State private var originalImage: PlatformImage?
+    /// Touch: a tap on the photo leaves the original up until the next tap
+    @State private var originalPinned = false
+    /// Touch: a finger resting on the photo shows the original until it lifts
+    @State private var originalHeldByTouch = false
+    @State private var pressStart: Date?
+    @State private var pressMoved = false
+    @State private var holdTask: Task<Void, Never>?
+    /// Which way round a fixed crop shape is; follows the photo until the user flips it
+    @State private var portrait = false
 
     /// Visible corner-handle diameter, and the (larger, on touch screens) area that grabs it
     private let handleSize: CGFloat = Platform.isTouch ? 20 : 12
@@ -47,6 +59,11 @@ struct CropOverlay: View {
     private let sidebarWidth: CGFloat = 260
 
     private var displayImage: PlatformImage? { adjustedImage ?? image }
+
+    private var showsOriginal: Bool { showingOriginalPreview || originalPinned || originalHeldByTouch }
+
+    /// Aspect ratio the crop is locked to (nil = free)
+    private var lockedRatio: CGFloat? { preset.ratio(imageSize: imageSize, portrait: portrait) }
 
     /// The file whose pixels are being edited
     private var url: URL { plan.sourceURL(usingRAW: usesRAW) ?? plan.outputURL }
@@ -77,7 +94,7 @@ struct CropOverlay: View {
                 ZStack {
                     Color.black
 
-                    if showingOriginalPreview {
+                    if showsOriginal {
                         originalPreviewLayer
                     } else {
                         editLayer
@@ -86,13 +103,16 @@ struct CropOverlay: View {
                 .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .gesture(showingOriginalPreview ? nil : moveCropGesture())
+                .gesture(showsOriginal ? nil : moveCropGesture())
+                // Touch: tap the photo to flip to the original and back, or rest a finger on it
+                .simultaneousGesture(compareGesture(), including: Platform.isTouch ? .all : .subviews)
                 .onAppear { containerSize = geometry.size }
                 .onChange(of: geometry.size) { _, size in containerSize = size }
             }
 
             EditSidebarPanel(
                 preset: $preset,
+                portrait: $portrait,
                 fineRotation: $fineRotation,
                 adjustments: $adjustments,
                 showingOriginalPreview: $showingOriginalPreview,
@@ -130,29 +150,42 @@ struct CropOverlay: View {
             }
             loadGeneration += 1
             guard imageSize.width > 0, imageSize.height > 0 else { return }
-            if let hint = carried?.rect.scaled(from: carried!.size, to: imageSize) ?? initialCropHint {
-                let w = min(hint.width, imageSize.width)
-                let h = min(hint.height, imageSize.height)
-                let x = max(0, min(hint.x, imageSize.width - w))
-                let y = max(0, min(hint.y, imageSize.height - h))
-                cropRect = CropRect(x: x, y: y, width: w, height: h)
+            if let carried {
+                cropRect = CropGeometry.fitted(carried.rect.scaled(from: carried.size, to: imageSize),
+                                               imageSize: imageSize, degrees: fineRotation, ratio: lockedRatio)
+            } else if let hint = initialCropHint {
+                // Re-editing: reopen on the shape the crop was saved with
+                let match = CropPreset.matching(hint, imageSize: imageSize)
+                preset = match.preset
+                portrait = match.portrait
+                cropRect = CropGeometry.fitted(hint, imageSize: imageSize, degrees: fineRotation,
+                                               ratio: match.preset.ratio(imageSize: imageSize, portrait: match.portrait))
             } else {
-                cropRect = CropRect.fill(imageSize: imageSize, aspectRatio: preset.ratio)
+                // A new edit starts on the whole photo, locked to the photo's own shape, and the
+                // fixed shapes are offered the same way round as the photo
+                preset = .original
+                portrait = imageSize.height > imageSize.width
+                cropRect = CropGeometry.largestCentered(ratio: nil, imageSize: imageSize, degrees: fineRotation)
             }
         }
         .task(id: PreviewRenderKey(adjustments: adjustments, clipping: showClippingWarnings,
                                    hasImage: baseCGImage != nil, generation: loadGeneration)) {
             await renderAdjustmentPreview()
         }
-        .onChange(of: preset)      { _, _ in adjustCropToPreset() }
-        .onChange(of: fineRotation) { _, _ in clampCropToSafeBounds() }
+        .onChange(of: preset)   { _, _ in originalPinned = false; reshapeCropToPreset() }
+        .onChange(of: portrait) { _, _ in originalPinned = false; reshapeCropToPreset() }
+        .onChange(of: fineRotation) { old, new in originalPinned = false; refitCrop(from: old, to: new) }
+        // Touching a control means "show me what it does", not the original
+        .onChange(of: adjustments) { _, _ in originalPinned = false }
+        .onChange(of: usesRAW) { _, _ in originalPinned = false }
+        .onDisappear { holdTask?.cancel() }
     }
 
     // MARK: - Image layers
 
     @ViewBuilder
     private var originalPreviewLayer: some View {
-        if let img = image {
+        if let img = originalImage ?? image {
             Image(platformImage: img)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
@@ -161,7 +194,7 @@ struct CropOverlay: View {
             // "Original" badge
             VStack {
                 HStack {
-                    Text("ORIGINAL")
+                    Text(originalPinned ? "ORIGINAL · TAP TO RETURN" : "ORIGINAL")
                         .font(.caption2.bold())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
@@ -320,6 +353,15 @@ struct CropOverlay: View {
         image = PlatformImage.from(cgImage: base)
         baseCGImage = base
         imageSize = session.fullSize
+        // "Original" means the camera's JPEG, not the RAW as the system develops it
+        if let cameraJPEG {
+            if originalImage == nil {
+                let original = await Task.detached(priority: .userInitiated) { Self.loadJPEGPreview(cameraJPEG) }.value
+                originalImage = original.map { PlatformImage.from(cgImage: $0.0) }
+            }
+        } else {
+            originalImage = nil   // RAW-only: the plain developed RAW is all there is
+        }
         return true
     }
 
@@ -347,29 +389,30 @@ struct CropOverlay: View {
 
     @ViewBuilder
     private func cropHandles(displayCrop: CGRect) -> some View {
-        let corners: [(CGFloat, CGFloat, String)] = [
-            (displayCrop.minX, displayCrop.minY, "topLeft"),
-            (displayCrop.maxX, displayCrop.minY, "topRight"),
-            (displayCrop.minX, displayCrop.maxY, "bottomLeft"),
-            (displayCrop.maxX, displayCrop.maxY, "bottomRight")
-        ]
-        ForEach(corners, id: \.2) { corner in
+        ForEach(CropCorner.allCases, id: \.self) { corner in
             Circle()
                 .fill(Color.white)
                 .shadow(color: .black.opacity(Platform.isTouch ? 0.4 : 0), radius: 1.5)
                 .frame(width: handleSize, height: handleSize)
                 .frame(width: handleHitSize, height: handleHitSize)
                 .contentShape(Rectangle())
-                .position(x: corner.0, y: corner.1)
-                .gesture(resizeCropGesture(corner: corner.2))
+                .position(handlePosition(corner, in: displayCrop))
+                .gesture(resizeCropGesture(corner: corner))
         }
+    }
+
+    private func handlePosition(_ corner: CropCorner, in displayCrop: CGRect) -> CGPoint {
+        CGPoint(x: corner.direction.x < 0 ? displayCrop.minX : displayCrop.maxX,
+                y: corner.direction.y < 0 ? displayCrop.minY : displayCrop.maxY)
     }
 
     // MARK: - Gestures
 
     private func moveCropGesture() -> some Gesture {
-        DragGesture(minimumDistance: 2)
+        // On touch the first few points of a press belong to tap / hold (compare with original)
+        DragGesture(minimumDistance: Platform.isTouch ? 10 : 2)
             .onChanged { value in
+                guard !showsOriginal else { return }
                 if dragStartCrop == nil { dragStartCrop = cropRect }
                 guard let start = dragStartCrop else { return }
                 moveCropRectFromStart(start, by: value.translation)
@@ -377,7 +420,7 @@ struct CropOverlay: View {
             .onEnded { _ in dragStartCrop = nil }
     }
 
-    private func resizeCropGesture(corner: String) -> some Gesture {
+    private func resizeCropGesture(corner: CropCorner) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onChanged { value in
                 if dragStartCrop == nil { dragStartCrop = cropRect }
@@ -385,6 +428,51 @@ struct CropOverlay: View {
                 resizeCropRectFromStart(start, corner: corner, translation: value.translation)
             }
             .onEnded { _ in dragStartCrop = nil }
+    }
+
+    /// Touch comparison with the original: a tap flips to it (and back); a finger held still on
+    /// the photo shows it until the finger lifts. Anything that moves is a crop drag instead.
+    private func compareGesture() -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if pressStart == nil {
+                    pressStart = Date()
+                    // A press on a crop handle is a resize, never a comparison
+                    pressMoved = startsOnHandle(value.startLocation)
+                    holdTask?.cancel()
+                    if !pressMoved, !originalPinned {
+                        holdTask = Task {
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard !Task.isCancelled, !pressMoved else { return }
+                            originalHeldByTouch = true
+                        }
+                    }
+                }
+                if hypot(value.translation.width, value.translation.height) > 8 {
+                    pressMoved = true
+                    holdTask?.cancel()
+                }
+            }
+            .onEnded { _ in
+                holdTask?.cancel()
+                holdTask = nil
+                let quick = pressStart.map { Date().timeIntervalSince($0) < 0.35 } ?? false
+                pressStart = nil
+                if originalHeldByTouch {
+                    originalHeldByTouch = false
+                } else if !pressMoved, quick {
+                    originalPinned.toggle()
+                }
+            }
+    }
+
+    private func startsOnHandle(_ point: CGPoint) -> Bool {
+        guard !showsOriginal, let crop = cropRect else { return false }
+        let displayCrop = toDisplay(crop)
+        return CropCorner.allCases.contains { corner in
+            let p = handlePosition(corner, in: displayCrop)
+            return abs(p.x - point.x) <= handleHitSize / 2 && abs(p.y - point.y) <= handleHitSize / 2
+        }
     }
 
     // MARK: - Coordinate conversion
@@ -405,128 +493,87 @@ struct CropOverlay: View {
         guard r.width > 0, r.height > 0 else { return }
         let sx = imageSize.width / r.width
         let sy = imageSize.height / r.height
-        let bounds = safeCropBounds(for: fineRotation)
-        var crop = start
-        crop.x = max(bounds.minX, min(start.x + translation.width * sx, bounds.maxX - start.width))
-        crop.y = max(bounds.minY, min(start.y + translation.height * sy, bounds.maxY - start.height))
-        cropRect = crop
+        cropRect = CropGeometry.moved(cropRect ?? start, toX: start.x + translation.width * sx,
+                                      y: start.y + translation.height * sy,
+                                      imageSize: imageSize, degrees: fineRotation)
     }
 
-    private func resizeCropRectFromStart(_ start: CropRect, corner: String, translation: CGSize) {
+    private func resizeCropRectFromStart(_ start: CropRect, corner: CropCorner, translation: CGSize) {
         let r = displayedImageRect
         guard r.width > 0, r.height > 0 else { return }
         let sx = imageSize.width / r.width
         let sy = imageSize.height / r.height
-        let dx = translation.width * sx
-        let dy = translation.height * sy
-        let bounds = safeCropBounds(for: fineRotation)
-        var crop = start
-
-        switch corner {
-        case "topLeft":
-            crop.x = start.x + dx; crop.width = start.width - dx
-            crop.y = start.y + dy; crop.height = start.height - dy
-        case "topRight":
-            crop.width = start.width + dx
-            crop.y = start.y + dy; crop.height = start.height - dy
-        case "bottomLeft":
-            crop.x = start.x + dx; crop.width = start.width - dx
-            crop.height = start.height + dy
-        case "bottomRight":
-            crop.width = start.width + dx
-            crop.height = start.height + dy
-        default: break
-        }
-
-        crop.width  = min(max(minCropSize, crop.width), bounds.width)
-        crop.height = min(max(minCropSize, crop.height), bounds.height)
-        if let ratio = preset.ratio { crop.height = crop.width / ratio }
-        crop.x = max(bounds.minX, min(crop.x, bounds.maxX - crop.width))
-        crop.y = max(bounds.minY, min(crop.y, bounds.maxY - crop.height))
-        cropRect = crop
+        cropRect = CropGeometry.resized(cropRect ?? start, from: start, corner: corner,
+                                        dx: translation.width * sx, dy: translation.height * sy,
+                                        ratio: lockedRatio, minSize: minCropSize,
+                                        imageSize: imageSize, degrees: fineRotation)
     }
 
-    private func adjustCropToPreset() {
-        guard var crop = cropRect else { return }
-        let bounds = safeCropBounds(for: fineRotation)
-        crop.constrain(to: preset.ratio, within: CGSize(width: bounds.width, height: bounds.height))
-        crop.x = max(bounds.minX, min(crop.x, bounds.maxX - crop.width))
-        crop.y = max(bounds.minY, min(crop.y, bounds.maxY - crop.height))
-        cropRect = crop
+    /// A new shape (or the same one turned on its side) was chosen: re-shape the crop where it is
+    private func reshapeCropToPreset() {
+        guard let crop = cropRect else { return }
+        cropRect = CropGeometry.fitted(crop, imageSize: imageSize, degrees: fineRotation, ratio: lockedRatio)
     }
 
-    private func clampCropToSafeBounds() {
-        guard var crop = cropRect else { return }
-        let bounds = safeCropBounds(for: fineRotation)
-        crop.width  = min(crop.width, bounds.width)
-        crop.height = min(crop.height, bounds.height)
-        if let ratio = preset.ratio { crop.height = crop.width / ratio }
-        crop.x = max(bounds.minX, min(crop.x, bounds.maxX - crop.width))
-        crop.y = max(bounds.minY, min(crop.y, bounds.maxY - crop.height))
-        cropRect = crop
-    }
-
-    /// Largest centred axis-aligned rectangle that fits inside the image rotated by `degrees`.
-    ///
-    /// Derived by solving the two binding constraints simultaneously:
-    ///   a·cos(θ) + b·sin(θ) = W/2   (right edge)
-    ///   a·sin(θ) + b·cos(θ) = H/2   (top edge)
-    /// giving  safeW = (W·c − H·s) / cos(2θ),  safeH = (H·c − W·s) / cos(2θ).
-    private func safeCropBounds(for degrees: Double) -> CGRect {
-        let radians = abs(degrees) * .pi / 180.0
-        let c = cos(radians), s = sin(radians)
-        let cos2 = cos(2 * radians)
-        let W = imageSize.width, H = imageSize.height
-        guard cos2 > 0.001 else { return CGRect(origin: .zero, size: imageSize) }
-        let safeW = (W * c - H * s) / cos2
-        let safeH = (H * c - W * s) / cos2
-        guard safeW > 1, safeH > 1 else { return CGRect(origin: .zero, size: imageSize) }
-        return CGRect(x: (W - safeW) / 2, y: (H - safeH) / 2, width: safeW, height: safeH)
+    /// The straighten angle changed. The crop must stay on the photo — never over the empty
+    /// corners the rotation opens up — so it is pulled in as far as the new angle requires. A crop
+    /// that was filling the photo keeps filling it, growing back as the angle returns to zero.
+    private func refitCrop(from oldDegrees: Double, to newDegrees: Double) {
+        guard let crop = cropRect, crop.width > 0, crop.height > 0 else { return }
+        let shape = lockedRatio ?? crop.width / crop.height
+        let fullBefore = CropGeometry.largestCentered(ratio: shape, imageSize: imageSize, degrees: oldDegrees)
+        let wasFull = abs(crop.x - fullBefore.x) < 1.5 && abs(crop.y - fullBefore.y) < 1.5
+            && abs(crop.width - fullBefore.width) < 1.5 && abs(crop.height - fullBefore.height) < 1.5
+        cropRect = wasFull
+            ? CropGeometry.largestCentered(ratio: shape, imageSize: imageSize, degrees: newDegrees)
+            : CropGeometry.fitted(crop, imageSize: imageSize, degrees: newDegrees, ratio: lockedRatio)
     }
 
     // MARK: - Image loading
 
-    /// Load a downscaled preview thumbnail (≤1500 px) and set `imageSize` to native pixel dimensions.
-    /// `imageSize` stays at native resolution so crop coordinates remain correct.
-    /// Open a JPEG edit source at preview size, upright.
+    /// Open a JPEG edit source at preview size, upright. `imageSize` is the native pixel size, so
+    /// crop coordinates stay in full-resolution pixels.
     private func loadImage() async -> Bool {
         let url = url
-        let loaded: (CGImage, CGSize)? = await Task.detached(priority: .userInitiated) {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            let orientation = source.exifOrientation
-
-            var nativeSize: CGSize = .zero
-            if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-               let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
-               let ph = props[kCGImagePropertyPixelHeight] as? CGFloat {
-                switch orientation {
-                case .right, .left, .rightMirrored, .leftMirrored:
-                    nativeSize = CGSize(width: ph, height: pw)
-                default:
-                    nativeSize = CGSize(width: pw, height: ph)
-                }
-            }
-
-            let thumbOptions: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1500
-            ]
-            var cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
-            if cgImage == nil, let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-                // Fallback: full image with EXIF orientation applied
-                cgImage = raw.applyingExifOrientation(orientation) ?? raw
-            }
-            guard let cgImage else { return nil }
-            return (cgImage, nativeSize.width > 0 ? nativeSize
-                                                  : CGSize(width: cgImage.width, height: cgImage.height))
-        }.value
+        let loaded = await Task.detached(priority: .userInitiated) { Self.loadJPEGPreview(url) }.value
         guard !Task.isCancelled, let (cgImage, size) = loaded else { return false }
         rawSession = nil
         image = PlatformImage.from(cgImage: cgImage)
         baseCGImage = cgImage
         imageSize = size
+        originalImage = nil   // this source is the camera's JPEG: `image` is the original
         return true
+    }
+
+    /// A ≤1500 px upright preview of a JPEG, with its native (upright) pixel size.
+    private nonisolated static func loadJPEGPreview(_ url: URL) -> (CGImage, CGSize)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let orientation = source.exifOrientation
+
+        var nativeSize: CGSize = .zero
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
+           let ph = props[kCGImagePropertyPixelHeight] as? CGFloat {
+            switch orientation {
+            case .right, .left, .rightMirrored, .leftMirrored:
+                nativeSize = CGSize(width: ph, height: pw)
+            default:
+                nativeSize = CGSize(width: pw, height: ph)
+            }
+        }
+
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1500
+        ]
+        var cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+        if cgImage == nil, let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            // Fallback: full image with EXIF orientation applied
+            cgImage = raw.applyingExifOrientation(orientation) ?? raw
+        }
+        guard let cgImage else { return nil }
+        return (cgImage, nativeSize.width > 0 ? nativeSize : CGSize(width: cgImage.width, height: cgImage.height))
     }
 }
 
@@ -534,6 +581,7 @@ struct CropOverlay: View {
 
 private struct EditSidebarPanel: View {
     @Binding var preset: CropPreset
+    @Binding var portrait: Bool
     @Binding var fineRotation: Double
     @Binding var adjustments: ImageAdjustments
     @Binding var showingOriginalPreview: Bool
@@ -554,14 +602,23 @@ private struct EditSidebarPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     SidebarSection(title: "Crop") {
-                        Picker("Aspect ratio", selection: $preset) {
-                            ForEach(CropPreset.allCases) { p in
-                                Text(p.rawValue).tag(p)
+                        HStack(spacing: 8) {
+                            Picker("Aspect ratio", selection: $preset) {
+                                ForEach(CropPreset.allCases) { p in
+                                    Text(p.title(portrait: portrait)).tag(p)
+                                }
                             }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            Spacer(minLength: 0)
+                            Button { portrait.toggle() } label: {
+                                Image(systemName: portrait ? "rectangle.portrait" : "rectangle")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!preset.hasOrientation)
+                            .help(portrait ? "Portrait shape — switch to landscape" : "Landscape shape — switch to portrait")
+                            .accessibilityLabel(portrait ? "Switch crop to landscape" : "Switch crop to portrait")
                         }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     SidebarSection(title: "Straighten") {

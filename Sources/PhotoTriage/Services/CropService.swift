@@ -7,28 +7,67 @@ import UniformTypeIdentifiers
 /// Crop aspect ratio presets
 enum CropPreset: String, CaseIterable, Identifiable {
     case free = "Free"
+    case original = "Original"
     case square = "1:1"
+    case fiveFour = "5:4"
     case fourThree = "4:3"
     case threeTwo = "3:2"
     case sixteenNine = "16:9"
-    case fiveFour = "5:4"
-    case twoThree = "2:3"
-    case nineSixteen = "9:16"
 
     var id: String { rawValue }
 
-    /// Aspect ratio (width / height)
-    var ratio: CGFloat? {
+    /// Long side : short side, for the fixed shapes
+    private var proportions: (long: Int, short: Int)? {
         switch self {
-        case .free: return nil
-        case .square: return 1.0
-        case .fourThree: return 4.0 / 3.0
-        case .threeTwo: return 3.0 / 2.0
-        case .sixteenNine: return 16.0 / 9.0
-        case .fiveFour: return 5.0 / 4.0
-        case .twoThree: return 2.0 / 3.0
-        case .nineSixteen: return 9.0 / 16.0
+        case .free, .original: return nil
+        case .square: return (1, 1)
+        case .fiveFour: return (5, 4)
+        case .fourThree: return (4, 3)
+        case .threeTwo: return (3, 2)
+        case .sixteenNine: return (16, 9)
         }
+    }
+
+    /// Whether the shape reads differently upright and on its side (so flipping it means something)
+    var hasOrientation: Bool { proportions.map { $0.long != $0.short } ?? false }
+
+    /// Aspect ratio (width / height) to hold, or nil for a free crop.
+    /// - Parameters:
+    ///   - imageSize: the photo, whose own shape `.original` keeps
+    ///   - portrait: which way round a fixed shape is — it follows the photo unless the user flips it
+    func ratio(imageSize: CGSize, portrait: Bool) -> CGFloat? {
+        switch self {
+        case .free:
+            return nil
+        case .original:
+            return imageSize.width > 0 && imageSize.height > 0 ? imageSize.width / imageSize.height : nil
+        default:
+            guard let p = proportions else { return nil }
+            return portrait ? CGFloat(p.short) / CGFloat(p.long) : CGFloat(p.long) / CGFloat(p.short)
+        }
+    }
+
+    /// Menu title: a fixed shape is written the way round it will be applied ("3:2" or "2:3")
+    func title(portrait: Bool) -> String {
+        guard let p = proportions, hasOrientation else { return rawValue }
+        return portrait ? "\(p.short):\(p.long)" : "\(p.long):\(p.short)"
+    }
+
+    /// The preset (and orientation) an existing crop corresponds to — used to reopen an edit on
+    /// the shape it was saved with. A crop of no known shape is `.free`.
+    static func matching(_ crop: CropRect, imageSize: CGSize) -> (preset: CropPreset, portrait: Bool) {
+        let imagePortrait = imageSize.height > imageSize.width
+        guard crop.width > 0, crop.height > 0 else { return (.original, imagePortrait) }
+        let ratio = crop.width / crop.height
+        func close(_ other: CGFloat?) -> Bool { other.map { abs($0 - ratio) <= $0 * 0.01 } ?? false }
+        if close(CropPreset.original.ratio(imageSize: imageSize, portrait: imagePortrait)) {
+            return (.original, imagePortrait)
+        }
+        let portrait = ratio < 1
+        for preset in allCases where preset.proportions != nil && close(preset.ratio(imageSize: imageSize, portrait: portrait)) {
+            return (preset, preset.hasOrientation ? portrait : imagePortrait)
+        }
+        return (.free, imagePortrait)
     }
 }
 
@@ -74,48 +113,6 @@ struct CropRect: Equatable {
 
     var aspectRatio: CGFloat {
         width / height
-    }
-
-    /// Constrain to aspect ratio
-    mutating func constrain(to ratio: CGFloat?, within bounds: CGSize) {
-        guard let ratio = ratio else { return }
-
-        // Adjust height to match ratio
-        let newHeight = width / ratio
-        if newHeight <= bounds.height {
-            height = newHeight
-        } else {
-            // Adjust width instead
-            height = bounds.height
-            width = height * ratio
-        }
-
-        // Ensure within bounds
-        x = max(0, min(x, bounds.width - width))
-        y = max(0, min(y, bounds.height - height))
-    }
-
-    /// Create a crop rect that fills the image with given aspect ratio
-    static func fill(imageSize: CGSize, aspectRatio: CGFloat?) -> CropRect {
-        guard let ratio = aspectRatio else {
-            return CropRect(x: 0, y: 0, width: imageSize.width, height: imageSize.height)
-        }
-
-        let imageRatio = imageSize.width / imageSize.height
-
-        if imageRatio > ratio {
-            // Image is wider, constrain by height
-            let height = imageSize.height
-            let width = height * ratio
-            let x = (imageSize.width - width) / 2
-            return CropRect(x: x, y: 0, width: width, height: height)
-        } else {
-            // Image is taller, constrain by width
-            let width = imageSize.width
-            let height = width / ratio
-            let y = (imageSize.height - height) / 2
-            return CropRect(x: 0, y: y, width: width, height: height)
-        }
     }
 }
 
@@ -274,6 +271,11 @@ actor CropService {
         if abs(rotation) > 0.001 {
             cgImage = try rotateImage(cgImage, byDegrees: rotation)
         }
+
+        // Whatever was asked for, never save pixels from outside the photo: a crop that reaches
+        // past the (straightened) picture would bake black corners into the file.
+        let cropRect = CropGeometry.fitted(cropRect, imageSize: CGSize(width: cgImage.width, height: cgImage.height),
+                                           degrees: rotation)
 
         // CGImage.cropping(to:) uses upper-left origin (matching JPEG file storage order),
         // so CropRect coordinates map directly — no Y-flip needed.

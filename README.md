@@ -66,6 +66,10 @@ Opens a single photo. A pill on the photo and the Keep · Undecided · Trash con
 
 Rotate 90° (⌘←/⌘→ — baked to the JPEG immediately) or press **Edit** (Return) to crop, straighten (±15°) and adjust Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Brightness, Temperature, Tint, Vibrance and Saturation while watching a live histogram. Exposure rolls highlights off instead of clipping, and Shadows/Highlights preserve colour. Clipping warnings (`W`) flash blown highlights/crushed shadows (on the adjusted image while editing); the guiding grid (`H`) overlays rule-of-thirds. All edits back up the original to `.photo-triage-originals/` on first touch; undo (⌘Z) steps back one edit at a time and **Restore Original** is always available.
 
+**Cropping.** A new edit starts on the whole photo with the crop locked to the photo's own shape (**Original**). The shape menu also has Free, 1:1, 5:4, 4:3, 3:2 and 16:9; the fixed shapes are offered the same way round as the photo (a portrait photo gets 4:5, 3:4, 2:3, 9:16) and the button beside the menu turns the shape on its side. While you straighten, the crop always stays on the picture: it is pulled in as the angle grows — and grows back as you return towards 0° — so the empty corners the rotation opens up can never end up in the saved file.
+
+**Comparing with the original.** Hold **Preview Original** (or the `` ` `` key) to see the unedited photo. On iPad you can also tap the photo to flip to the original and tap again to come back, or rest a finger on it to see the original until you lift. The comparison is always with the camera's original JPEG — also when the sliders are working on the RAW.
+
 **RAW or JPEG: you choose.** The Edit sidebar is split in two groups:
 
 - **Crop** and **Straighten** (and the 90° rotate buttons) are plain geometry. They are applied straight to the camera's JPEG, so its rendering — the camera's colour, contrast, noise reduction — is kept exactly.

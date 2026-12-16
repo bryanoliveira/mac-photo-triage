@@ -10,7 +10,7 @@
 - **File operations**: FileManager + NSWorkspace (macOS Trash) / `FileManager.trashItem` (iPadOS Recently Deleted)
 - **Minimum deployment**: macOS 14.0 (Sonoma); iPadOS 17.0
 - **Build system**: Swift Package Manager for the Mac app (`build.sh`, `test.sh`, `make-app.sh`); an XcodeGen-generated Xcode project for the iPad app (`project.yml`, `make-ipad.sh`)
-- **Testing**: XCTest (unit, 182 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
+- **Testing**: XCTest (unit, 200 tests, compiled for both platforms); XCUITest stubs present (not yet exercised)
 
 ## Project Structure
 
@@ -43,7 +43,7 @@ photo-triage/
 │   │   │   └── DetailPanel.swift     # Sidebar: decision control, file info, EXIF, actions, Restore Original
 │   │   ├── Preview/
 │   │   │   ├── PreviewView.swift     # Single photo: status pill, DecisionControl, ZoomControls, adaptive toolbar, edit entry
-│   │   │   └── CropOverlay.swift     # Edit mode: crop handles, straighten, safe zone, tone sidebar, histogram, live clipping
+│   │   │   └── CropOverlay.swift     # Edit mode: crop handles, straighten, compare-with-original, tone sidebar, histogram, live clipping
 │   │   ├── Triage/
 │   │   │   ├── TriageView.swift      # Side-by-side panes, synced zoom, completion overlay, adaptive toolbar, divider
 │   │   │   ├── ComparisonPane.swift  # One pane: image + role/status/match% overlays
@@ -60,6 +60,7 @@ photo-triage/
 │   │       └── ShortcutSettings.swift    # Preferences: rebind keys table, reset to defaults
 │   ├── Services/
 │   │   ├── CropService.swift         # Apply crop/rotation/tone to JPEG, backups in .photo-triage-originals/, CIContext.shared
+│   │   ├── CropGeometry.swift        # Where a crop may be on a straightened photo: isInside / fitted / moved / resized (pure, tested)
 │   │   ├── RAWDeveloper.swift        # CIRAWFilter development for RAW-sourced edits; RAWPreviewSession; EditPlan (which file Edit starts from)
 │   │   ├── EditHistory.swift         # EditSnapshot capture/restore — exact undo/redo for file edits
 │   │   ├── ImagePipeline.swift       # Off-main decoding, thumbnail/screen/full tiers, NSCache, prefetch, invalidation
@@ -81,6 +82,7 @@ photo-triage/
 │   ├── EditHistoryTests.swift        # Snapshot undo/redo incl. backup removal/recreation
 │   ├── ImagingUtilitiesTests.swift   # Histogram, clipping masks, ImagePipeline, TriageState sentinels
 │   ├── KeyEventMatcherTests.swift    # Shortcut matching ("+" with/without Shift), default binding collisions
+│   ├── CropGeometryTests.swift       # Crops stay on the straightened photo (random drags, saved files contain no black); presets
 │   ├── RAWEditTests.swift            # RAW edits: development, RAW-stage exposure, preview = saved file, EditPlan/source choice, RAW-only photos, undo
 │   ├── TestSupport.swift             # Real-JPEG fixture helpers; synthetic linear-DNG writer (a genuine RAW file)
 │   ├── DHashTests.swift, ColorHistogramTests.swift, CropServiceTests.swift, SentinelStateTests.swift,
@@ -340,6 +342,23 @@ Apply ─► AppState.applyEdit(sourceURL: plan.sourceURL(usingRAW:))
 - 90° rotation (`applyRotation`) always re-saves the current JPEG and needs one to exist.
 
 ## CropOverlay
+
+### Crop geometry (`CropGeometry`)
+
+Straightening rotates the photo by θ about its centre inside a canvas of the photo's own size (`CropService.rotateImage`; the overlay draws the same with `rotationEffect`). The canvas corners the rotated photo no longer covers are empty, so a crop rect (axis-aligned, in canvas pixels) is valid iff each of its corners, mapped into the photo's own axes — `(dx·cos θ + dy·sin θ, −dx·sin θ + dy·cos θ)` from the centre — lies within the photo's half-extents less a 2 px margin (the rotated edge is antialiased and saving rounds the crop outward), and the rect is inside the canvas. Positive θ is clockwise, y down. These conditions are linear in (x, y, w, h), so the valid set is convex, and everything else is built on that:
+
+- `isInside` — the test above
+- `largestCentered(ratio:)` — closed form: the largest rect of the shape in the canvas, scaled by `min(1, halfW / (a·cos θ + b·sin θ), halfH / (a·sin θ + b·cos θ))`
+- `fitted(_:ratio:)` — re-shape to a locked ratio, then slide towards the centre as little as possible, then scale down if it still cannot fit. Used when the angle, shape or source changes, and by `CropService.applyCrop` on whatever it is asked to save
+- `advance(from:toward:)` — bisection along the straight line between a valid rect and a target; `moved` and `resized` use it for drags (then once per axis, so the crop slides along the photo's edge instead of sticking)
+
+This replaced a "safe zone" (one centred rectangle) clamp, which let a crop spill off the photo when a locked shape was taller or wider than the zone and fell back to *no limit at all* for very wide photos.
+
+`CropPreset.ratio(imageSize:portrait:)` gives the locked ratio: `.original` is the photo's own, fixed shapes are long:short turned by `portrait` (overlay state, initialised from the photo, flipped by the sidebar button). `CropPreset.matching(_:imageSize:)` maps a saved crop back to a preset when an edit is reopened.
+
+### Compare with the original
+
+`showsOriginal = showingOriginalPreview (button / held key) || originalPinned (touch tap) || originalHeldByTouch`. The layer shows `originalImage ?? image`: `image` is the unadjusted edit source, which for a JPEG source *is* the camera original; when the source is the RAW of a pair, `loadRAW` additionally loads the camera JPEG into `originalImage`. On touch a `DragGesture(minimumDistance: 0)` attached with `.simultaneousGesture` classifies each press: lifted within 0.35 s without moving 8 pt → toggle `originalPinned`; still down and still after 0.35 s → `originalHeldByTouch` until release; moved, or started on a crop handle → not a comparison (the crop-move drag starts at 10 pt on touch so the two never overlap).
 
 ### Live preview
 
@@ -601,7 +620,7 @@ swift build -c release     # → .build/release/PhotoTriage
 # .app bundle (ad-hoc signed, double-clickable)
 ./make-app.sh              # → PhotoTriage.app
 
-# Unit tests (182 tests as of current build)
+# Unit tests (200 tests as of current build)
 swift test
 
 # iPad app (needs full Xcode + XcodeGen)

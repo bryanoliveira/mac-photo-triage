@@ -11,7 +11,7 @@ struct PreviewView: View {
     @State private var zoomRequest = ZoomRequest()
     @State private var zoomPercent: Int?
     @State private var cropRect: CropRect?
-    @State private var cropPreset: CropPreset = .free
+    @State private var cropPreset: CropPreset = .original
     @State private var cropFineRotation: Double = 0
     @State private var imageAdjustments: ImageAdjustments = .init()
     @State private var imageSize: CGSize = .zero

@@ -52,7 +52,7 @@ Native macOS and iPadOS app for organizing DSLR photos. The iPad app has the sam
 #### Crop + Horizon Adjust
 
 - **Entering crop mode**: clicking the Crop toolbar button checks for a backup (original) file
-  - If no backup exists: loads the current file and initializes the crop rect to fill the image
+  - If no backup exists: loads the current file; the crop starts on the whole photo, locked to the photo's own aspect ratio (preset **Original**)
   - If a backup exists (previously edited): loads the original backup file for display, and initializes the crop rect centered to the current (cropped) image's pixel dimensions — allowing the user to select an area larger than the current file
 - **Crop overlay**:
   - Draggable corner handles resize the crop rect
@@ -64,8 +64,13 @@ Native macOS and iPadOS app for organizing DSLR photos. The iPad app has the sam
   - Slider: ±15° range, 0.1° steps
   - ±0.5° nudge buttons; Reset button
   - Current angle displayed as text
-  - The crop rect is clamped to the **safe zone**: the largest axis-aligned rectangle fully inside the rotated image that contains no black-corner pixels. Formula: `safeW = (W·cos θ − H·sin θ) / cos(2θ)`, `safeH = (H·cos θ − W·sin θ) / cos(2θ)`. The corners of the safe zone always touch the rotated image boundary.
-- **Aspect ratio presets**: Free, 1:1, 4:3, 3:2, 16:9, 5:4, 2:3, 9:16 (pop-up in the edit sidebar)
+  - **The crop never leaves the picture.** Straightening rotates the photo about its centre and leaves empty (black) corners; a crop is valid only when all four of its corners are on the rotated photo (2 px inside its edge). Changing the angle pulls the crop in as far as needed — moved towards the centre first, shrunk (keeping a locked shape) only if it still does not fit. A crop that was as large as the angle allowed keeps filling the photo, shrinking and growing back with the angle. Dragging or resizing stops at the photo's edge and slides along it. Very wide photos (panoramas) are covered too
+  - As a last line of defence `CropService.applyCrop` fits any crop it is given onto the straightened photo before saving, and records the crop it really used
+- **Aspect ratio presets** (pop-up in the edit sidebar): Free, **Original** (the photo's own shape — the default for a new edit), 1:1, 5:4, 4:3, 3:2, 16:9
+  - Fixed shapes follow the photo's orientation: on a portrait photo they are offered, and applied, as 4:5, 3:4, 2:3, 9:16. A button beside the menu turns the shape on its side
+  - The chosen shape is not carried from one photo to the next (a landscape shape must never land on a portrait photo). Re-editing reopens on the shape the saved crop has (Free if it matches none)
+- **Compare with the original**: hold "Preview Original" or \` to see the unedited photo, uncropped. The original is the camera's JPEG (its backup once edited) — also while the tone source is the RAW; only a RAW-only photo, which has no JPEG, compares with the plain developed RAW
+  - Touch: a tap on the photo flips to the original and a second tap returns (the badge reads "ORIGINAL · TAP TO RETURN"); a finger held still on the photo for ⅓ s shows the original until it lifts. Touching a slider or control returns to the edit. Presses on a crop handle, and anything that moves more than a few points, are crop gestures, not comparisons
 - While editing, navigation / decision / rotation keys are disabled (a message says "Apply or cancel the edit first") so an unsaved edit is never discarded by accident
 - **Apply** (Enter or toolbar button): rotation is baked in first, then crop is applied — both in a single CGContext pass. The original is backed up first (no-op if already backed up). If recropping from original, the crop is applied to the original file rather than the current one.
 - **Cancel** (Escape or toolbar button): discards crop rect and rotation adjustment, restores crop button to normal
